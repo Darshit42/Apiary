@@ -44,7 +44,7 @@ extract_paths() {
     # explicit src/ or app/ trees
     printf '%s\n' "$text" | grep -oE '(src|app|lib|pkg|internal)/[A-Za-z0-9_./-]+' \
       2>/dev/null || true
-  } | sed 's/[[:punct:]]*$//' | awk 'NF' | sort -u \
+  } | tr -d '\r' | sed 's/[[:punct:]]*$//' | awk 'NF' | sort -u \
     | jq -R . | jq -cs .
 }
 
