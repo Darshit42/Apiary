@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS decisions (
                        -- final         : route is set, decision is terminal
                        -- awaiting_model: survived gates, Stage 4 still owes a route
     reasons            TEXT,                     -- json array (human readable)
+    low_confidence_review INTEGER NOT NULL DEFAULT 0, -- 1 = fleet but flag for human
     superseded         INTEGER NOT NULL DEFAULT 0, -- 1 when replaced after reclassify
     classifier_version TEXT,
     prompt_version     TEXT,
@@ -103,3 +104,21 @@ CREATE TABLE IF NOT EXISTS agents (
     tokens_since_last_pr  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_agents_state ON agents(state);
+
+-- ---------------------------------------------------------------------------
+-- cost: token / cost ledger. One row per model call (classify or fix). The
+-- per-run cap is enforced live in code; this is the durable audit of spend.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cost (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id      INTEGER REFERENCES issues(id),
+    phase         TEXT    NOT NULL,              -- classify | fix
+    model         TEXT,
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost_estimate REAL    NOT NULL DEFAULT 0,
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_cost_issue ON cost(issue_id);
+CREATE INDEX IF NOT EXISTS idx_cost_phase ON cost(phase);
