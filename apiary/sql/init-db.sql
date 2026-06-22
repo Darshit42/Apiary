@@ -1,0 +1,95 @@
+-- Apiary Core — database schema
+-- One SQLite database holds all engine state. The deterministic layer writes
+-- here; agents read from here. Safe to run repeatedly (idempotent).
+
+PRAGMA journal_mode = WAL;        -- crash-safe concurrent reads/writes
+PRAGMA foreign_keys = ON;
+
+-- ---------------------------------------------------------------------------
+-- issues: every open issue the scanner has seen. Zero-LLM-cost population.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS issues (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo            TEXT    NOT NULL,            -- owner/name
+    number          INTEGER NOT NULL,            -- GitHub issue number
+    title           TEXT    NOT NULL,
+    body            TEXT,
+    labels          TEXT,                        -- json array
+    state           TEXT    NOT NULL DEFAULT 'open',
+    predicted_paths TEXT,                        -- json array, best-effort globs
+    scanned_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(repo, number)
+);
+CREATE INDEX IF NOT EXISTS idx_issues_repo_number ON issues(repo, number);
+CREATE INDEX IF NOT EXISTS idx_issues_state       ON issues(state);
+
+-- ---------------------------------------------------------------------------
+-- decisions: the DECISION LOG. Append-only, sacred, written from issue #1.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS decisions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id           INTEGER NOT NULL REFERENCES issues(id),
+    gates_passed       INTEGER NOT NULL,         -- 0/1
+    tripped_gates      TEXT,                     -- json array of gate names
+    category           TEXT,                     -- null when gated before model call
+    confidence         REAL,                     -- blended confidence, null if gated
+    confidence_inputs  TEXT,                     -- json {model_conf, spec, coverage}
+    route              TEXT    NOT NULL,         -- fleet | escalate
+    reasons            TEXT,                     -- json array
+    classifier_version TEXT,
+    prompt_version     TEXT,
+    shareable_prior    TEXT,                     -- reserved; cross-client deferred
+    decided_at         TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_issue ON decisions(issue_id);
+CREATE INDEX IF NOT EXISTS idx_decisions_route ON decisions(route);
+
+-- ---------------------------------------------------------------------------
+-- leases: atomic ownership of an issue by an agent. A partial UNIQUE index
+-- guarantees at most one HELD lease per issue (the atomicity guard).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS leases (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id    INTEGER NOT NULL REFERENCES issues(id),
+    agent_id    TEXT    NOT NULL,
+    acquired_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    expires_at  TEXT    NOT NULL,
+    status      TEXT    NOT NULL DEFAULT 'held'  -- held | expired | released
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_one_held
+    ON leases(issue_id) WHERE status = 'held';
+CREATE INDEX IF NOT EXISTS idx_leases_agent ON leases(agent_id);
+
+-- ---------------------------------------------------------------------------
+-- fix_attempts: one row per agent attempt at an issue.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS fix_attempts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id       INTEGER NOT NULL REFERENCES issues(id),
+    agent_id       TEXT    NOT NULL,
+    branch         TEXT,
+    pr_url         TEXT,
+    tests_passed   INTEGER,                      -- 0/1/null
+    tokens_used    INTEGER NOT NULL DEFAULT 0,
+    cost_estimate  REAL    NOT NULL DEFAULT 0,
+    hit_token_cap  INTEGER NOT NULL DEFAULT 0,   -- 0/1
+    outcome        TEXT    NOT NULL DEFAULT 'pending',
+                   -- pending|pr_opened|merged|rejected|reprompted|took_by_hand
+    created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_fix_attempts_issue ON fix_attempts(issue_id);
+CREATE INDEX IF NOT EXISTS idx_fix_attempts_agent ON fix_attempts(agent_id);
+
+-- ---------------------------------------------------------------------------
+-- agents: live state of each agent slot.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS agents (
+    agent_id              TEXT PRIMARY KEY,
+    tmux_session          TEXT,
+    worktree              TEXT,
+    state                 TEXT NOT NULL DEFAULT 'idle', -- idle|working|stuck|dead
+    current_issue         INTEGER REFERENCES issues(id),
+    last_heartbeat        TEXT,
+    tokens_since_last_pr  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_agents_state ON agents(state);
