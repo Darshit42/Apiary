@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Apiary Core — entrypoint / self-bootstrap.
+#
+#   apiary init <owner/repo>   clone/locate repo, create DB, write conf, (later) install timers
+#   apiary start               enable the scan + supervisor timers
+#   apiary stop                disable the timers
+#   apiary status              print fleet state from SQLite
+#
+# Stage 1 implements init (DB creation + config) and skeleton start/stop/status.
+
+set -euo pipefail
+APIARY_COMPONENT="apiary"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: apiary <command> [args]
+
+  init <owner/repo>   create the database and runtime state for a repo
+  start               start the scan + supervisor timers
+  stop                stop the timers
+  status              show fleet state
+EOF
+  exit 2
+}
+
+cmd_init() {
+  local repo="${1:-}"
+  [[ -n "$repo" ]] || die "init requires <owner/repo>"
+  [[ "$repo" == */* ]] || die "repo must be in owner/name form, got: $repo"
+
+  need sqlite3
+  apiary_ensure_dirs
+
+  # Create / migrate the database. init-db.sql is idempotent.
+  log "creating database at $APIARY_DB"
+  sqlite3 "$APIARY_DB" < "$APIARY_ROOT/sql/init-db.sql"
+
+  # Locate or clone the target repo.
+  if [[ -d "$APIARY_REPO_PATH/.git" ]]; then
+    log "repo already present at $APIARY_REPO_PATH"
+  else
+    need gh
+    log "cloning $repo into $APIARY_REPO_PATH"
+    gh repo clone "$repo" "$APIARY_REPO_PATH"
+  fi
+
+  log "init complete for $repo"
+  log "  db:        $APIARY_DB"
+  log "  repo:      $APIARY_REPO_PATH"
+  log "  worktrees: $APIARY_WORKTREE_ROOT"
+}
+
+cmd_start() {
+  log "start: timer wiring lands in stage 8 (systemd)."
+}
+
+cmd_stop() {
+  log "stop: timer wiring lands in stage 8 (systemd)."
+}
+
+cmd_status() {
+  [[ -f "$APIARY_DB" ]] || die "no database; run 'apiary init <owner/repo>' first"
+  echo "== issues =="
+  db -header -column "SELECT state, COUNT(*) AS n FROM issues GROUP BY state;"
+  echo
+  echo "== decisions by route =="
+  db -header -column "SELECT route, COUNT(*) AS n FROM decisions GROUP BY route;"
+  echo
+  echo "== agents =="
+  db -header -column "SELECT agent_id, state, current_issue, last_heartbeat FROM agents;"
+}
+
+main() {
+  local cmd="${1:-}"; shift || true
+  case "$cmd" in
+    init)   cmd_init "$@" ;;
+    start)  cmd_start "$@" ;;
+    stop)   cmd_stop "$@" ;;
+    status) cmd_status "$@" ;;
+    ""|-h|--help) usage ;;
+    *) die "unknown command: $cmd (try --help)" ;;
+  esac
+}
+
+main "$@"
