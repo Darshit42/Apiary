@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_one_held
     ON leases(issue_id) WHERE status = 'held';
+-- An agent may hold at most one lease at a time. Lets SQLite (not bash) reject
+-- a racing dispatcher that tries to assign the same agent slot twice.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_one_per_agent
+    ON leases(agent_id) WHERE status = 'held';
 CREATE INDEX IF NOT EXISTS idx_leases_agent ON leases(agent_id);
 
 -- ---------------------------------------------------------------------------
