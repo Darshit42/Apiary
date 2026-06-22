@@ -16,7 +16,11 @@ CREATE TABLE IF NOT EXISTS issues (
     body            TEXT,
     labels          TEXT,                        -- json array
     state           TEXT    NOT NULL DEFAULT 'open',
+    url             TEXT,                         -- html url of the issue
     predicted_paths TEXT,                        -- json array, best-effort globs
+    content_hash    TEXT,                         -- sha of title+body
+    eligible        INTEGER NOT NULL DEFAULT 1,   -- 0 if carrying a skip label
+    needs_reclassify INTEGER NOT NULL DEFAULT 0,  -- content changed after a decision
     scanned_at      TEXT    NOT NULL DEFAULT (datetime('now')),
     UNIQUE(repo, number)
 );
