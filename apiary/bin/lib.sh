@@ -39,3 +39,6 @@ apiary_ensure_dirs() {
 
 # Require a command to be present on PATH.
 need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
+
+# Escape a string for safe embedding inside single-quoted SQL.
+sql_str() { printf "'%s'" "${1//\'/\'\'}"; }

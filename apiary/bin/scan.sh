@@ -23,9 +23,7 @@ command -v sha256sum >/dev/null 2>&1 && HASH=sha256sum || HASH="shasum -a 256"
 REPO="$APIARY_REPO"
 
 # --- helpers ----------------------------------------------------------------
-
-# Escape a string for safe embedding inside single-quoted SQL.
-sql_str() { printf "'%s'" "${1//\'/\'\'}"; }
+# (sql_str lives in lib.sh)
 
 # sha of title+body (NUL-separated to avoid boundary collisions).
 content_hash() { printf '%s\0%s' "$1" "$2" | $HASH | cut -d' ' -f1; }

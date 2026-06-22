@@ -38,15 +38,21 @@ CREATE TABLE IF NOT EXISTS decisions (
     category           TEXT,                     -- null when gated before model call
     confidence         REAL,                     -- blended confidence, null if gated
     confidence_inputs  TEXT,                     -- json {model_conf, spec, coverage}
-    route              TEXT    NOT NULL,         -- fleet | escalate
-    reasons            TEXT,                     -- json array
+    route              TEXT,                      -- fleet | escalate; NULL until final
+    status             TEXT    NOT NULL DEFAULT 'final',
+                       -- final         : route is set, decision is terminal
+                       -- awaiting_model: survived gates, Stage 4 still owes a route
+    reasons            TEXT,                     -- json array (human readable)
+    superseded         INTEGER NOT NULL DEFAULT 0, -- 1 when replaced after reclassify
     classifier_version TEXT,
     prompt_version     TEXT,
     shareable_prior    TEXT,                     -- reserved; cross-client deferred
     decided_at         TEXT    NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX IF NOT EXISTS idx_decisions_issue ON decisions(issue_id);
-CREATE INDEX IF NOT EXISTS idx_decisions_route ON decisions(route);
+CREATE INDEX IF NOT EXISTS idx_decisions_issue  ON decisions(issue_id);
+CREATE INDEX IF NOT EXISTS idx_decisions_route  ON decisions(route);
+CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
+CREATE INDEX IF NOT EXISTS idx_decisions_active ON decisions(issue_id, superseded);
 
 -- ---------------------------------------------------------------------------
 -- leases: atomic ownership of an issue by an agent. A partial UNIQUE index
