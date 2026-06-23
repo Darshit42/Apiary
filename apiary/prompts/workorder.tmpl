@@ -1,0 +1,30 @@
+WORK ORDER — Apiary issue #<<NUMBER>>
+
+You are working in an isolated worktree on branch: <<BRANCH>>
+Base branch (PR target): <<BASE_BRANCH>>
+
+ISSUE #<<NUMBER>>: <<TITLE>>
+------------------------------------------------------------
+<<BODY>>
+------------------------------------------------------------
+
+Your task:
+1. Reproduce/understand the issue from the code in this worktree.
+2. Make the SMALLEST correct fix. Touch only files relevant to this issue.
+   Do NOT touch protected paths — the gh wrapper will refuse such a PR.
+3. Run the test command and make it pass:
+       <<TEST_CMD>>
+4. Commit your change with a clear message referencing issue #<<NUMBER>>.
+5. Open the PR THROUGH the wrapper (this is the only allowed way):
+       gh pr create --base <<BASE_BRANCH>> --head <<BRANCH>> \
+         --title "Fix #<<NUMBER>>: <<TITLE>>" \
+         --body "Fixes #<<NUMBER>>."
+   The wrapper re-runs the tests and checks the diff; if it refuses, fix the cause —
+   do not try to bypass it.
+6. After the PR URL is printed, record completion and release your lease:
+       <<COMPLETE_CMD>> "<PR_URL>"
+
+Emit a heartbeat after each step:
+       <<HEARTBEAT_CMD>>
+
+If you cannot do this safely and confidently, STOP and report instead of guessing.
