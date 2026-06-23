@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Apiary Core — gh-wrapper, THE ENFORCER.
+#
+# The agent calls this, never raw gh (PATH inside the agent's worktree resolves
+# `gh` to this script). It physically cannot perform an unsafe op regardless of
+# what the agent decides. Code-as-gate, not prompt-as-gate.
+#
+# Context comes from the environment the agent is spawned with:
+#   APIARY_ISSUE_NUMBER  the issue this invocation is for
+#   APIARY_AGENT_ID      the agent slot (must hold the lease)
+#   APIARY_BASE_BRANCH   base branch to diff against (default from config)
+#   cwd                  the issue's worktree
+#
+# Hard refusals (each exits non-zero BEFORE touching real gh):
+#   1. `gh pr merge`  — refused outright. No merge power in MVP; humans merge.
+#   2. `gh pr create` — refused unless APIARY_TEST_CMD passes (wrapper re-runs it).
+#   3. `gh pr create` — refused if the ACTUAL diff touches a protected path.
+#   4. `gh pr create` — refused without a status='held' lease by THIS agent.
+#   5. `gh pr create` — refused if the diff exceeds the scope guard.
+# Everything else (issue view, pr diff, an allowed pr create) forwards to gh.
+
+set -euo pipefail
+APIARY_COMPONENT="gh-wrapper"
+
+# This script is installed as a `gh` symlink on the agent's PATH, so resolve the
+# real file location (follow symlinks) before locating lib.sh.
+_src="${BASH_SOURCE[0]}"
+while [ -L "$_src" ]; do
+  _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+  _src="$(readlink "$_src")"; [[ "$_src" != /* ]] && _src="$_dir/$_src"
+done
+source "$(cd -P "$(dirname "$_src")" && pwd)/lib.sh"
+
+WRAP_EXIT_REFUSED=13
+
+refuse() {
+  log "REFUSED: $*"
+  printf 'gh-wrapper: REFUSED: %s\n' "$*" >&2
+  exit "$WRAP_EXIT_REFUSED"
+}
+
+# Locate the real gh, never this wrapper. Prefer the configured absolute path.
+real_gh() {
+  if [[ -n "${APIARY_REAL_GH:-}" ]]; then printf '%s' "$APIARY_REAL_GH"; return 0; fi
+  local self d cand selfreal
+  selfreal="$(realpath "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+  local -a dirs; IFS=':' read -ra dirs <<<"$PATH"
+  for d in "${dirs[@]}"; do
+    cand="$d/gh"
+    [[ -x "$cand" ]] || continue
+    [[ "$(realpath "$cand" 2>/dev/null)" == "$selfreal" ]] && continue
+    printf '%s' "$cand"; return 0
+  done
+  return 1
+}
+
+forward() {
+  local gh; gh="$(real_gh)" || die "real gh not found on PATH (set APIARY_REAL_GH)"
+  exec "$gh" "$@"
+}
+
+# --- individual gates (each refuses on failure) ----------------------------
+
+require_lease() {
+  [[ -n "${APIARY_ISSUE_NUMBER:-}" ]] || refuse "no APIARY_ISSUE_NUMBER in context"
+  [[ -n "${APIARY_AGENT_ID:-}"     ]] || refuse "no APIARY_AGENT_ID in context"
+  local held
+  held="$(db "SELECT 1 FROM leases l JOIN issues i ON i.id=l.issue_id
+              WHERE i.repo=$(sql_str "$APIARY_REPO") AND i.number=$APIARY_ISSUE_NUMBER
+                AND l.agent_id=$(sql_str "$APIARY_AGENT_ID") AND l.status='held' LIMIT 1;")"
+  [[ -n "$held" ]] || refuse "no held lease for issue #$APIARY_ISSUE_NUMBER by $APIARY_AGENT_ID (zombie/reclaimed?)"
+}
+
+changed_files() {
+  local base="${APIARY_BASE_BRANCH:-main}" top mb
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || refuse "not inside a git worktree"
+  # Diff the branch tip (incl. uncommitted) against the merge-base with base.
+  mb="$(git -C "$top" merge-base "$base" HEAD 2>/dev/null || printf '%s' "$base")"
+  git -C "$top" diff --name-only "$mb" 2>/dev/null
+}
+
+check_protected_diff() {
+  local f found=0
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    if path_is_protected "$f"; then
+      log "protected path in diff: $f"
+      found=1
+    fi
+  done < <(changed_files)
+  (( found == 0 )) || refuse "diff touches a protected path (see log) — authoritative protected-path veto"
+}
+
+check_scope() {
+  local top base mb files lines
+  top="$(git rev-parse --show-toplevel)"; base="${APIARY_BASE_BRANCH:-main}"
+  mb="$(git -C "$top" merge-base "$base" HEAD 2>/dev/null || printf '%s' "$base")"
+  files="$(git -C "$top" diff --name-only "$mb" | grep -c . || true)"
+  lines="$(git -C "$top" diff --numstat "$mb" | awk '{a+=$1; d+=$2} END{print a+d+0}')"
+  if (( files > APIARY_MAX_DIFF_FILES )); then
+    refuse "scope: $files files changed > APIARY_MAX_DIFF_FILES=$APIARY_MAX_DIFF_FILES"
+  fi
+  if (( lines > APIARY_MAX_DIFF_LINES )); then
+    refuse "scope: $lines lines changed > APIARY_MAX_DIFF_LINES=$APIARY_MAX_DIFF_LINES"
+  fi
+  log "scope ok: files=$files lines=$lines"
+}
+
+check_tests() {
+  [[ -n "${APIARY_TEST_CMD// /}" ]] || refuse "no test command configured (cannot prove fix safe)"
+  local top; top="$(git rev-parse --show-toplevel)"
+  log "running test gate: $APIARY_TEST_CMD"
+  if ( cd "$top" && bash -c "$APIARY_TEST_CMD" ) >/tmp/.apiary_test_$$.log 2>&1; then
+    rm -f "/tmp/.apiary_test_$$.log"
+    log "test gate PASSED"
+  else
+    log "test gate FAILED (see output below)"
+    sed 's/^/  test| /' "/tmp/.apiary_test_$$.log" >&2 || true
+    rm -f "/tmp/.apiary_test_$$.log"
+    refuse "test command failed — PR not allowed (agent cannot self-report tests)"
+  fi
+}
+
+enforce_pr_create() {
+  log "enforcing gh pr create for issue #${APIARY_ISSUE_NUMBER:-?}"
+  require_lease         # 4
+  check_protected_diff  # 3 (authoritative)
+  check_scope           # 5
+  check_tests           # 2
+  log "all enforcer gates passed — forwarding pr create to real gh"
+  forward "$@"
+}
+
+main() {
+  local sub1="${1:-}" sub2="${2:-}"
+  case "$sub1 $sub2" in
+    "pr merge")  refuse "merge is disabled in MVP — humans merge, agents never do" ;;
+    "pr create") enforce_pr_create "$@" ;;
+    *)           forward "$@" ;;
+  esac
+}
+
+main "$@"
