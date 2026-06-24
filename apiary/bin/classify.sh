@@ -167,7 +167,7 @@ extract_json() {
 call_classifier() {
   local prompt="$1" env
   MODEL_TEXT=""; MODEL_IN=0; MODEL_OUT=0; MODEL_COST=0
-  if ! env="$(claude -p "$prompt" --model "$APIARY_CLASSIFY_MODEL" \
+  if ! env="$("$APIARY_CLAUDE_BIN" -p "$prompt" --model "$APIARY_CLASSIFY_MODEL" \
                      --output-format json 2>/dev/null)"; then
     return 1
   fi
@@ -313,7 +313,7 @@ model_phase() {
   local ids
   ids="$(db "SELECT issue_id FROM decisions WHERE status='awaiting_model' AND superseded=0;")"
   [[ -n "$ids" ]] || { log "model pass: nothing awaiting_model"; return; }
-  need claude
+  need "$APIARY_CLAUDE_BIN"
   log "model pass start (per-run token cap=$APIARY_TOKEN_CAP_PER_RUN)"
   local n=0 id
   for id in $ids; do

@@ -81,7 +81,7 @@ export APIARY_BASE_BRANCH="$base"
 export APIARY_REAL_GH="$real_gh"
 export PATH="$shimdir:\$PATH"
 cd "$worktree"
-exec claude --append-system-prompt "\$(cat "$APIARY_ROOT/prompts/CLAUDE.md")" --model "$APIARY_FIX_MODEL"
+exec "$APIARY_CLAUDE_BIN" --append-system-prompt "\$(cat "$APIARY_ROOT/prompts/CLAUDE.md")" --model "$APIARY_FIX_MODEL"
 SH
   chmod +x "$agentdir/launch.sh"
 }
@@ -104,7 +104,7 @@ render_workorder() {
 
 spawn_session() {
   need tmux
-  need claude
+  need "$APIARY_CLAUDE_BIN"
   local session="apiary-agent-$number"
   if tmux has-session -t "$session" 2>/dev/null; then
     log "tmux session $session already exists; not respawning"
