@@ -40,6 +40,23 @@ apiary_ensure_dirs() {
 # Require a command to be present on PATH.
 need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
 
+# URL of an OPEN PR whose head is the given branch, or empty. This is the
+# authoritative "work already exists" signal shared by dispatch and supervisor:
+# it is what prevents a second PR after a crash/reclaim.
+gh_open_pr_url() {
+  command -v gh >/dev/null 2>&1 || { printf ''; return 0; }
+  gh pr list --repo "$APIARY_REPO" --head "$1" --state open --json url 2>/dev/null \
+    | jq -r '.[0].url // empty' 2>/dev/null || printf ''
+}
+
+# Best-effort notification (ntfy topic). Always logs; pushes if curl is present.
+notify() {
+  log "NOTIFY: $*"
+  if [[ -n "${APIARY_NOTIFY:-}" ]] && command -v curl >/dev/null 2>&1; then
+    curl -fsS -d "$*" "https://${APIARY_NOTIFY#https://}" >/dev/null 2>&1 || true
+  fi
+}
+
 # Escape a string for safe embedding inside single-quoted SQL.
 sql_str() { printf "'%s'" "${1//\'/\'\'}"; }
 

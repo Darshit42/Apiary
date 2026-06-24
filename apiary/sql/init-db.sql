@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS issues (
     content_hash    TEXT,                         -- sha of title+body
     eligible        INTEGER NOT NULL DEFAULT 1,   -- 0 if carrying a skip label
     needs_reclassify INTEGER NOT NULL DEFAULT 0,  -- content changed after a decision
+    quarantined     INTEGER NOT NULL DEFAULT 0,   -- supervisor: needs-human, out of fleet
     scanned_at      TEXT    NOT NULL DEFAULT (datetime('now')),
     UNIQUE(repo, number)
 );
@@ -105,7 +106,10 @@ CREATE TABLE IF NOT EXISTS agents (
     state                 TEXT NOT NULL DEFAULT 'idle', -- idle|working|stuck|dead
     current_issue         INTEGER REFERENCES issues(id),
     last_heartbeat        TEXT,
-    tokens_since_last_pr  INTEGER NOT NULL DEFAULT 0
+    tokens_since_last_pr  INTEGER NOT NULL DEFAULT 0,
+    last_commit           INTEGER NOT NULL DEFAULT 0,   -- commit count snapshot (progress)
+    last_progress_at      TEXT,                         -- when real progress last seen
+    nudges                INTEGER NOT NULL DEFAULT 0     -- escalation-ladder rung counter
 );
 CREATE INDEX IF NOT EXISTS idx_agents_state ON agents(state);
 

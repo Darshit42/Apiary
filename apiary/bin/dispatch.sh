@@ -28,25 +28,18 @@ ensure_agents() {
   done
 }
 
-# Does work for this issue already exist outside our DB? (read-only)
-# Sets FOUND_PR_URL when an open PR is found. Returns 0 if any work exists.
+# Has work for this issue already produced a PR? Returns 0 (skip) only when an
+# OPEN PR exists upstream, or a prior attempt already reached pr_opened/merged.
+# A BARE branch with no PR is NOT a skip: that is a reclaimable prior attempt
+# that the agent will reuse (Stage 7 reclaim path), not duplicate.
 work_exists() {
-  local number="$1" branch="$2" pr=""
-  FOUND_PR_URL=""
-  if command -v gh >/dev/null 2>&1; then
-    pr="$(gh pr list --repo "$APIARY_REPO" --head "$branch" --state open \
-            --json url 2>/dev/null | jq -r '.[0].url // empty' 2>/dev/null || true)"
-  fi
-  if [[ -n "$pr" ]]; then FOUND_PR_URL="$pr"; return 0; fi
-  if [[ -d "$APIARY_REPO_PATH/.git" ]]; then
-    if git -C "$APIARY_REPO_PATH" show-ref --verify --quiet "refs/heads/$branch"; then
-      return 0
-    fi
-    if git -C "$APIARY_REPO_PATH" ls-remote --exit-code --heads origin "$branch" \
-         >/dev/null 2>&1; then
-      return 0
-    fi
-  fi
+  local id="$1" branch="$2"
+  FOUND_PR_URL="$(gh_open_pr_url "$branch")"
+  [[ -n "$FOUND_PR_URL" ]] && return 0
+  local done
+  done="$(db "SELECT 1 FROM fix_attempts WHERE issue_id=$id
+              AND outcome IN ('pr_opened','merged') LIMIT 1;")"
+  [[ -n "$done" ]] && return 0
   return 1
 }
 
@@ -100,7 +93,7 @@ SELECT i.id, i.number
 FROM issues i
 JOIN decisions d ON d.issue_id = i.id
 WHERE d.superseded = 0 AND d.status = 'final' AND d.route = 'fleet'
-  AND i.state = 'open'
+  AND i.state = 'open' AND i.quarantined = 0
   AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.issue_id = i.id AND l.status='held')
 ORDER BY d.low_confidence_review ASC, i.number ASC;
 SQL
@@ -115,9 +108,9 @@ SQL
     branch="$(branch_for "$number")"
 
     # Idempotency against the outside world: never open a second PR.
-    if work_exists "$number" "$branch"; then
+    if work_exists "$id" "$branch"; then
       record_existing "$id" "$branch" "${FOUND_PR_URL:-}"
-      log "issue #$number: work already exists (${FOUND_PR_URL:-branch $branch}); skipping"
+      log "issue #$number: PR already exists (${FOUND_PR_URL:-prior pr_opened}); skipping"
       continue
     fi
 
