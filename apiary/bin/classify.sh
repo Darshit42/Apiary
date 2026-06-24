@@ -330,6 +330,7 @@ model_phase() {
 RUN_TOKENS=0
 
 main() {
+  single_instance classify
   log "classify (gates only) start"
   local ids
   ids="$(db <<'SQL'

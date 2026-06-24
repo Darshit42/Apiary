@@ -74,6 +74,7 @@ SQL
 }
 
 main() {
+  single_instance dispatch
   ensure_agents
 
   local held free

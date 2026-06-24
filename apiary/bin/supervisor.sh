@@ -174,7 +174,27 @@ supervise_agent() {  # agent_id
   esac
 }
 
+# Drain: force-reclaim every active agent cleanly (used by `apiary stop`). Goes
+# through the same kick_and_reclaim path, so a held lease is never left orphaned
+# and a just-opened PR is preserved rather than duplicated.
+reclaim_all() {
+  single_instance supervisor
+  log "drain: reclaiming all active agents"
+  local agents a id number branch
+  agents="$(db "SELECT agent_id FROM agents WHERE state IN ('working','stuck') AND current_issue IS NOT NULL;")"
+  for a in $agents; do
+    id="$(db "SELECT current_issue FROM agents WHERE agent_id=$(sql_str "$a");")"
+    number="$(db "SELECT number FROM issues WHERE id=$id;")"
+    branch="${APIARY_BRANCH_PREFIX}${number}"
+    log "drain: reclaiming $a (issue #$number)"
+    kick_and_reclaim "$a" "$id" "$number" "$branch" 0
+  done
+  log "drain complete"
+}
+
 main() {
+  if [[ "${1:-}" == "--reclaim-all" ]]; then reclaim_all; return; fi
+  single_instance supervisor
   log "supervisor cycle start"
   local agents a
   agents="$(db "SELECT agent_id FROM agents WHERE state IN ('working','stuck') AND current_issue IS NOT NULL;")"

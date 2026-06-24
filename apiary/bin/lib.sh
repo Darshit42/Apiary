@@ -49,6 +49,34 @@ gh_open_pr_url() {
     | jq -r '.[0].url // empty' 2>/dev/null || printf ''
 }
 
+# Single-instance guard: prevents two runs of the same periodic job overlapping
+# (systemd has no built-in mutex). Prefers flock (auto-releases on exit); falls
+# back to an atomic mkdir lock with stale-PID detection where flock is absent
+# (e.g. stock macOS). If the lock is held, we exit 0 so the timer just retries.
+single_instance() {
+  local job="${1:-${APIARY_COMPONENT:-apiary}}"
+  local base="$APIARY_HOME/locks"; mkdir -p "$base"
+  if command -v flock >/dev/null 2>&1; then
+    local lf="$base/$job.lock"
+    exec 9>"$lf"
+    if ! flock -n 9; then log "$job already running (flock held); exiting"; exit 0; fi
+    return 0
+  fi
+  local ld="$base/$job.lock.d"
+  if mkdir "$ld" 2>/dev/null; then
+    echo "$$" > "$ld/pid"; trap 'rm -rf "$ld"' EXIT; return 0
+  fi
+  local oldpid; oldpid="$(cat "$ld/pid" 2>/dev/null || true)"
+  if [[ -n "$oldpid" ]] && kill -0 "$oldpid" 2>/dev/null; then
+    log "$job already running (pid $oldpid); exiting"; exit 0
+  fi
+  rm -rf "$ld"                                   # stale lock; take it over
+  if mkdir "$ld" 2>/dev/null; then
+    echo "$$" > "$ld/pid"; trap 'rm -rf "$ld"' EXIT; return 0
+  fi
+  log "$job lock contended; exiting"; exit 0
+}
+
 # Best-effort notification (ntfy topic). Always logs; pushes if curl is present.
 notify() {
   log "NOTIFY: $*"
