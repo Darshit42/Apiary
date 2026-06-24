@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# Apiary Core — supervisor. Runs on apiary-supervisor.timer.
+#
+# SINGLE OWNER of all abnormal lease transitions: the only component that
+# reclaims, kicks, or quarantines. Dispatch never expires a lease. complete.sh
+# owns only the clean self-release. This single-owner rule is what keeps
+# reclamation race-free.
+#
+# Per working agent it classifies health (heartbeat + real progress), runs the
+# escalation ladder (nudge -> kick -> quarantine -> notify), reclaims crashed or
+# stuck work WITHOUT ever producing a duplicate PR, and enforces the per-issue
+# token cap as a kill.
+
+set -euo pipefail
+APIARY_COMPONENT="supervisor"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+need sqlite3
+need jq
+
+# seconds since a DB timestamp (portable: SQLite does the math, not `date`).
+age_secs() { db "SELECT CAST((julianday('now')-julianday($1))*86400 AS INTEGER);"; }
+
+# commits on the issue branch ahead of base (0 if branch absent). Our progress
+# signal — heartbeat mtime is liveness, commits are progress.
+branch_commits() {
+  local branch="$1" base="${APIARY_BASE_BRANCH:-main}"
+  [[ -d "$APIARY_REPO_PATH/.git" ]] || { printf '0'; return; }
+  git -C "$APIARY_REPO_PATH" show-ref --verify --quiet "refs/heads/$branch" || { printf '0'; return; }
+  git -C "$APIARY_REPO_PATH" rev-list --count "$base..$branch" 2>/dev/null || printf '0'
+}
+
+kill_session() {  # number — best effort; the process may already be gone.
+  local s="apiary-agent-$1"
+  if command -v tmux >/dev/null 2>&1 && tmux has-session -t "$s" 2>/dev/null; then
+    tmux kill-session -t "$s" 2>/dev/null || true
+    log "killed tmux session $s"
+  fi
+}
+
+nudge_agent() {  # number
+  local s="apiary-agent-$1"
+  command -v tmux >/dev/null 2>&1 || return 0
+  tmux has-session -t "$s" 2>/dev/null || return 0
+  tmux send-keys -t "$s" -l "Heartbeat check: you appear stuck. Re-read the work order, make the smallest next concrete change, run the tests, and emit a heartbeat. If you cannot proceed safely, stop and say why."
+  tmux send-keys -t "$s" Enter   # separate Enter (the gotcha)
+  log "nudged $s"
+}
+
+quarantine_issue() {  # issue_id number reason
+  db "UPDATE issues SET quarantined=1 WHERE id=$1;"
+  notify "Apiary: issue #$2 QUARANTINED (needs human): $3"
+  log "issue #$2 QUARANTINED: $3"
+}
+
+# Kick a doomed agent and reclaim its issue WITHOUT producing a duplicate PR.
+# hit_cap=1 forces quarantine (a cap-blower will likely blow it again).
+kick_and_reclaim() {  # agent_id issue_id number branch hit_cap
+  local agent="$1" id="$2" number="$3" branch="$4" hit_cap="${5:-0}"
+  kill_session "$number"
+
+  # Died-after-PR case: if a PR already exists upstream, do NOT reclaim or
+  # quarantine — recover the bookkeeping and stop. This is the authoritative
+  # guard against a second PR for a crashed-just-after-create agent.
+  local pr_url; pr_url="$(gh_open_pr_url "$branch")"
+  if [[ -n "$pr_url" ]]; then
+    sqlite3 -bail "$APIARY_DB" <<SQL
+PRAGMA busy_timeout=10000;
+BEGIN IMMEDIATE;
+UPDATE fix_attempts SET outcome='pr_opened', pr_url=$(sql_str "$pr_url")
+ WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND outcome='pending';
+UPDATE leases SET status='released' WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND status='held';
+UPDATE agents SET state='idle', current_issue=NULL WHERE agent_id=$(sql_str "$agent");
+COMMIT;
+SQL
+    log "agent $agent had already opened PR for #$number ($pr_url); recorded pr_opened, no re-dispatch"
+    return
+  fi
+
+  # How many times has this issue already been kicked (rejected attempts)?
+  local prior attempts
+  prior="$(db "SELECT COUNT(*) FROM fix_attempts WHERE issue_id=$id AND outcome='rejected';")"
+  attempts=$(( prior + 1 ))
+
+  # Single transaction: close the attempt, expire the lease, free the slot.
+  sqlite3 -bail "$APIARY_DB" <<SQL
+PRAGMA busy_timeout=10000;
+BEGIN IMMEDIATE;
+UPDATE fix_attempts SET outcome='rejected', hit_token_cap=$hit_cap
+ WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND outcome='pending';
+UPDATE leases SET status='expired'
+ WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND status='held';
+UPDATE agents SET state='idle', current_issue=NULL, nudges=0, last_commit=0, last_progress_at=NULL
+ WHERE agent_id=$(sql_str "$agent");
+COMMIT;
+SQL
+
+  if [[ "$hit_cap" == "1" ]]; then
+    quarantine_issue "$id" "$number" "exceeded per-issue token cap"
+  elif (( attempts >= APIARY_MAX_ATTEMPTS )); then
+    quarantine_issue "$id" "$number" "reached max attempts ($attempts >= $APIARY_MAX_ATTEMPTS)"
+  else
+    log "issue #$number reclaimed (attempt $attempts); lease expired, claimable again (branch $branch reused on reclaim)"
+  fi
+}
+
+supervise_agent() {  # agent_id
+  local agent="$1" id number branch tokens hb_age commits last_commit nudges prog_age lease_expired
+  id="$(db "SELECT current_issue FROM agents WHERE agent_id=$(sql_str "$agent");")"
+  [[ -n "$id" && "$id" != "" ]] || { log "agent $agent has no current issue; skipping"; return; }
+  number="$(db "SELECT number FROM issues WHERE id=$id;")"
+  branch="${APIARY_BRANCH_PREFIX}${number}"
+  tokens="$(db "SELECT tokens_since_last_pr FROM agents WHERE agent_id=$(sql_str "$agent");")"
+  last_commit="$(db "SELECT last_commit FROM agents WHERE agent_id=$(sql_str "$agent");")"
+  nudges="$(db "SELECT nudges FROM agents WHERE agent_id=$(sql_str "$agent");")"
+
+  # 1) TOKEN CAP AS KILL — highest priority backstop to the progress detector.
+  if (( tokens > APIARY_TOKEN_CAP_PER_ISSUE )); then
+    log "agent $agent issue #$number exceeded token cap ($tokens > $APIARY_TOKEN_CAP_PER_ISSUE) — killing"
+    kick_and_reclaim "$agent" "$id" "$number" "$branch" 1
+    return
+  fi
+
+  # progress = new commits since our last snapshot.
+  commits="$(branch_commits "$branch")"
+  hb_age="$(age_secs "(SELECT last_heartbeat FROM agents WHERE agent_id=$(sql_str "$agent"))")"
+  # initialise progress clock on first sight
+  db "UPDATE agents SET last_progress_at=COALESCE(last_progress_at, last_heartbeat, datetime('now'))
+      WHERE agent_id=$(sql_str "$agent");"
+  prog_age="$(age_secs "(SELECT last_progress_at FROM agents WHERE agent_id=$(sql_str "$agent"))")"
+  lease_expired="$(db "SELECT CASE WHEN EXISTS(SELECT 1 FROM leases WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND status='held' AND expires_at < datetime('now')) THEN 1 ELSE 0 END;")"
+
+  local health
+  if (( commits > last_commit )); then
+    db "UPDATE agents SET state='working', last_commit=$commits,
+        last_progress_at=datetime('now'), nudges=0 WHERE agent_id=$(sql_str "$agent");"
+    health="healthy"
+  elif (( hb_age > APIARY_HEARTBEAT_DEAD )); then
+    health="dead"
+  elif (( prog_age > APIARY_HEARTBEAT_STALL )); then
+    health="stuck"
+  else
+    health="healthy"
+  fi
+  log "agent $agent #$number: health=$health hb_age=${hb_age}s prog_age=${prog_age}s commits=$commits/$last_commit tokens=$tokens nudges=$nudges"
+
+  case "$health" in
+    healthy)
+      # Healthy + progressing but TTL elapsed -> extend, don't reclaim.
+      if [[ "$lease_expired" == "1" ]]; then
+        db "UPDATE leases SET expires_at=datetime('now','+$APIARY_LEASE_TTL seconds')
+            WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND status='held';"
+        log "agent $agent healthy but lease TTL elapsed -> extended (not reclaimed)"
+      fi
+      ;;
+    stuck)
+      if (( nudges < 1 )); then
+        nudge_agent "$number"
+        # The rung is recorded on the agent (nudges); the attempt stays 'pending'
+        # so a clean completion still matches. Reset the progress clock to give
+        # the nudged agent one more window.
+        db "UPDATE agents SET state='stuck', nudges=nudges+1, last_progress_at=datetime('now')
+            WHERE agent_id=$(sql_str "$agent");"
+        log "agent $agent #$number stuck -> NUDGED (rung 1, nudges now $((nudges+1)))"
+      else
+        log "agent $agent #$number still stuck after nudge -> KICK"
+        kick_and_reclaim "$agent" "$id" "$number" "$branch" 0
+      fi
+      ;;
+    dead)
+      log "agent $agent #$number DEAD -> KICK"
+      kick_and_reclaim "$agent" "$id" "$number" "$branch" 0
+      ;;
+  esac
+}
+
+main() {
+  log "supervisor cycle start"
+  local agents a
+  agents="$(db "SELECT agent_id FROM agents WHERE state IN ('working','stuck') AND current_issue IS NOT NULL;")"
+  if [[ -z "$agents" ]]; then
+    log "no active agents"
+  else
+    for a in $agents; do supervise_agent "$a"; done
+  fi
+  log "supervisor cycle done"
+}
+
+main "$@"
