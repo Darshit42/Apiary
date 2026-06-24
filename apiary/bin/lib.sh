@@ -64,7 +64,7 @@ single_instance() {
   fi
   local ld="$base/$job.lock.d"
   if mkdir "$ld" 2>/dev/null; then
-    echo "$$" > "$ld/pid"; trap 'rm -rf "$ld"' EXIT; return 0
+    echo "$$" > "$ld/pid"; trap "rm -rf '$ld'" EXIT; return 0
   fi
   local oldpid; oldpid="$(cat "$ld/pid" 2>/dev/null || true)"
   if [[ -n "$oldpid" ]] && kill -0 "$oldpid" 2>/dev/null; then
@@ -72,7 +72,7 @@ single_instance() {
   fi
   rm -rf "$ld"                                   # stale lock; take it over
   if mkdir "$ld" 2>/dev/null; then
-    echo "$$" > "$ld/pid"; trap 'rm -rf "$ld"' EXIT; return 0
+    echo "$$" > "$ld/pid"; trap "rm -rf '$ld'" EXIT; return 0
   fi
   log "$job lock contended; exiting"; exit 0
 }
