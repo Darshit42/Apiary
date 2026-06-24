@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.apiary.dispatch</string>
+  <!-- dispatch then launch: clean seam preserved, one scheduled job. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>bash __APIARY_BIN__/dispatch.sh; bash __APIARY_BIN__/launch.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>APIARY_CONF</key><string>__APIARY_CONF__</string></dict>
+  <key>StartInterval</key><integer>__DISPATCH_SECS__</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__APIARY_LOG_DIR__/dispatch.log</string>
+  <key>StandardErrorPath</key><string>__APIARY_LOG_DIR__/dispatch.log</string>
+</dict>
+</plist>

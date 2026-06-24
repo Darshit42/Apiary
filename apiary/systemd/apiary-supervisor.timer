@@ -1,0 +1,12 @@
+[Unit]
+Description=Apiary supervisor timer
+
+[Timer]
+OnBootSec=20s
+# Shorter than the scan interval: health/reclaim must react faster than new work.
+OnUnitActiveSec=__SUPERVISOR_INTERVAL__
+Persistent=true
+Unit=apiary-supervisor.service
+
+[Install]
+WantedBy=timers.target

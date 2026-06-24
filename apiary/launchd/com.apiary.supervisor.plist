@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.apiary.supervisor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__APIARY_BIN__/supervisor.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>APIARY_CONF</key><string>__APIARY_CONF__</string></dict>
+  <key>StartInterval</key><integer>__SUPERVISOR_SECS__</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__APIARY_LOG_DIR__/supervisor.log</string>
+  <key>StandardErrorPath</key><string>__APIARY_LOG_DIR__/supervisor.log</string>
+</dict>
+</plist>

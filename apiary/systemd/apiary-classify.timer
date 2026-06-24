@@ -1,0 +1,11 @@
+[Unit]
+Description=Apiary classifier timer
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=__CLASSIFY_INTERVAL__
+Persistent=true
+Unit=apiary-classify.service
+
+[Install]
+WantedBy=timers.target

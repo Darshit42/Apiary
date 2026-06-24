@@ -1,0 +1,24 @@
+# Templated per-agent unit. Instance name (%i) is the agent slot id, e.g.
+#   systemctl --user start apiary-agent@agent-1
+# Used only when APIARY_AGENT_LAUNCH=systemd; otherwise launch.sh spawns the
+# tmux session directly.
+#
+# OWNERSHIP NOTE: agent.sh spawns the claude session inside tmux and returns, so
+# this unit is Type=oneshot — it LAUNCHES the agent, it does not host the claude
+# process. The authoritative liveness owner is the supervisor (logical stuck /
+# token / heartbeat detection), which is stronger than a process watchdog. To let
+# systemd host+watchdog the agent process directly you would run it in foreground
+# (Type=notify + WatchdogSec) — left as a future enhancement so the two layers
+# never both try to own the process.
+[Unit]
+Description=Apiary fix agent %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+Restart=on-failure
+RestartSec=10s
+Environment=APIARY_CONF=__APIARY_CONF__
+ExecStart=/usr/bin/env bash __APIARY_BIN__/agent.sh %i

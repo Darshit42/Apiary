@@ -1,0 +1,11 @@
+[Unit]
+Description=Apiary dispatch timer
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=__DISPATCH_INTERVAL__
+Persistent=true
+Unit=apiary-dispatch.service
+
+[Install]
+WantedBy=timers.target

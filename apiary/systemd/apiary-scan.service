@@ -1,0 +1,9 @@
+[Unit]
+Description=Apiary scanner (issues -> SQLite, zero LLM)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=APIARY_CONF=__APIARY_CONF__
+ExecStart=/usr/bin/env bash __APIARY_BIN__/scan.sh

@@ -1,0 +1,11 @@
+[Unit]
+Description=Apiary scanner timer
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=__SCAN_INTERVAL__
+Persistent=true
+Unit=apiary-scan.service
+
+[Install]
+WantedBy=timers.target

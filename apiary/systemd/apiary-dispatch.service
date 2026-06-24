@@ -1,0 +1,11 @@
+[Unit]
+Description=Apiary dispatch (atomic lease) + launch agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=APIARY_CONF=__APIARY_CONF__
+ExecStart=/usr/bin/env bash __APIARY_BIN__/dispatch.sh
+# Clean seam: dispatch only claims; the launcher consumes the assignments.
+ExecStartPost=/usr/bin/env bash __APIARY_BIN__/launch.sh
