@@ -1,42 +1,90 @@
 #!/usr/bin/env bash
 # Apiary Core — entrypoint / self-bootstrap.
 #
-#   apiary init <owner/repo>   clone/locate repo, create DB, write conf, (later) install timers
-#   apiary start               enable the scan + supervisor timers
-#   apiary stop                disable the timers
-#   apiary status              print fleet state from SQLite
-#
-# Stage 1 implements init (DB creation + config) and skeleton start/stop/status.
+#   apiary init <owner/repo>   clone/locate repo, create DB, install timers
+#   apiary install             render + install the scheduler units (idempotent)
+#   apiary start               install + enable + start all timers (idempotent)
+#   apiary stop                drain in-flight agents cleanly, stop timers
+#   apiary status              fleet state, queue depth, recent attempts, timers
 
 set -euo pipefail
 APIARY_COMPONENT="apiary"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+TIMERS=(apiary-scan apiary-classify apiary-dispatch apiary-supervisor)
+PLISTS=(com.apiary.scan com.apiary.classify com.apiary.dispatch com.apiary.supervisor)
 
 usage() {
   cat >&2 <<'EOF'
 usage: apiary <command> [args]
 
   init <owner/repo>   create the database and runtime state for a repo
-  start               start the scan + supervisor timers
-  stop                stop the timers
-  status              show fleet state
+  install             render and install the scheduler units
+  start               install + enable + start all timers (idempotent)
+  stop                drain in-flight agents cleanly, then stop timers
+  status              show fleet state, queue depth, recent attempts, timers
 EOF
   exit 2
 }
 
+# --- scheduler detection / helpers -----------------------------------------
+scheduler() {
+  if command -v systemctl >/dev/null 2>&1; then echo systemd
+  elif command -v launchctl >/dev/null 2>&1; then echo launchd
+  else echo none; fi
+}
+sc() { systemctl --user "$@"; }   # user scope (no root)
+
+secs_of() { local v="$1"; case "$v" in
+  *h) echo $(( ${v%h} * 3600 )) ;; *m) echo $(( ${v%m} * 60 )) ;;
+  *s) echo "${v%s}" ;; *) echo "$v" ;; esac; }
+
+render() {  # render <src> <dst>  — substitute install-time placeholders
+  sed -e "s#__APIARY_BIN__#$APIARY_BIN_DIR#g" \
+      -e "s#__APIARY_CONF__#$APIARY_CONF#g" \
+      -e "s#__APIARY_LOG_DIR__#$APIARY_LOG_DIR#g" \
+      -e "s#__SCAN_INTERVAL__#$APIARY_SCAN_INTERVAL#g" \
+      -e "s#__CLASSIFY_INTERVAL__#$APIARY_CLASSIFY_INTERVAL#g" \
+      -e "s#__DISPATCH_INTERVAL__#$APIARY_DISPATCH_INTERVAL#g" \
+      -e "s#__SUPERVISOR_INTERVAL__#$APIARY_SUPERVISOR_INTERVAL#g" \
+      -e "s#__SCAN_SECS__#$(secs_of "$APIARY_SCAN_INTERVAL")#g" \
+      -e "s#__CLASSIFY_SECS__#$(secs_of "$APIARY_CLASSIFY_INTERVAL")#g" \
+      -e "s#__DISPATCH_SECS__#$(secs_of "$APIARY_DISPATCH_INTERVAL")#g" \
+      -e "s#__SUPERVISOR_SECS__#$(secs_of "$APIARY_SUPERVISOR_INTERVAL")#g" \
+      "$1" > "$2"
+}
+
+install_systemd() {
+  local dest="$HOME/.config/systemd/user"; mkdir -p "$dest"
+  local f
+  for f in "$APIARY_ROOT"/systemd/*; do render "$f" "$dest/$(basename "$f")"; done
+  sc daemon-reload
+  log "installed systemd user units to $dest"
+}
+install_launchd() {
+  local dest="$HOME/Library/LaunchAgents"; mkdir -p "$dest"
+  local p
+  for p in "${PLISTS[@]}"; do render "$APIARY_ROOT/launchd/$p.plist" "$dest/$p.plist"; done
+  log "installed launchd agents to $dest"
+}
+
+cmd_install() {
+  case "$(scheduler)" in
+    systemd) install_systemd ;;
+    launchd) install_launchd ;;
+    none) log "no systemd/launchd available; units not installed (manual/cron mode)" ;;
+  esac
+}
+
+# --- commands ---------------------------------------------------------------
 cmd_init() {
   local repo="${1:-}"
   [[ -n "$repo" ]] || die "init requires <owner/repo>"
   [[ "$repo" == */* ]] || die "repo must be in owner/name form, got: $repo"
-
   need sqlite3
   apiary_ensure_dirs
-
-  # Create / migrate the database. init-db.sql is idempotent.
   log "creating database at $APIARY_DB"
   sqlite3 "$APIARY_DB" < "$APIARY_ROOT/sql/init-db.sql"
-
-  # Locate or clone the target repo.
   if [[ -d "$APIARY_REPO_PATH/.git" ]]; then
     log "repo already present at $APIARY_REPO_PATH"
   else
@@ -44,40 +92,95 @@ cmd_init() {
     log "cloning $repo into $APIARY_REPO_PATH"
     gh repo clone "$repo" "$APIARY_REPO_PATH"
   fi
-
-  log "init complete for $repo"
-  log "  db:        $APIARY_DB"
-  log "  repo:      $APIARY_REPO_PATH"
-  log "  worktrees: $APIARY_WORKTREE_ROOT"
+  cmd_install
+  log "init complete for $repo — run 'apiary start' to begin the loop"
 }
 
 cmd_start() {
-  log "start: timer wiring lands in stage 8 (systemd)."
+  [[ -f "$APIARY_DB" ]] || die "no database; run 'apiary init <owner/repo>' first"
+  cmd_install
+  case "$(scheduler)" in
+    systemd)
+      local t
+      for t in "${TIMERS[@]}"; do sc enable --now "$t.timer"; done
+      log "all timers enabled and started"
+      ;;
+    launchd)
+      local p
+      for p in "${PLISTS[@]}"; do launchctl unload "$HOME/Library/LaunchAgents/$p.plist" 2>/dev/null || true
+                                  launchctl load -w "$HOME/Library/LaunchAgents/$p.plist"; done
+      log "all launchd agents loaded"
+      ;;
+    none)
+      log "no scheduler available on this host."
+      log "run the loop manually, e.g. in a cron entry or a shell loop:"
+      log "  while true; do bash $APIARY_BIN_DIR/scan.sh; bash $APIARY_BIN_DIR/classify.sh; \\"
+      log "                 bash $APIARY_BIN_DIR/dispatch.sh; bash $APIARY_BIN_DIR/launch.sh; \\"
+      log "                 bash $APIARY_BIN_DIR/supervisor.sh; sleep 60; done"
+      ;;
+  esac
 }
 
 cmd_stop() {
-  log "stop: timer wiring lands in stage 8 (systemd)."
+  # Drain first so no working agent is orphaned with a held lease (single-owner
+  # reclaim via the supervisor path — clean, never a hard kill that strands a lease).
+  log "draining in-flight agents (clean reclaim)…"
+  bash "$APIARY_BIN_DIR/supervisor.sh" --reclaim-all || log "WARN: drain reported an issue"
+  case "$(scheduler)" in
+    systemd) local t; for t in "${TIMERS[@]}"; do sc disable --now "$t.timer" 2>/dev/null || true; done
+             log "all timers stopped/disabled" ;;
+    launchd) local p; for p in "${PLISTS[@]}"; do launchctl unload "$HOME/Library/LaunchAgents/$p.plist" 2>/dev/null || true; done
+             log "all launchd agents unloaded" ;;
+    none)    log "no scheduler timers to stop (manual mode)" ;;
+  esac
+  local held; held="$(db "SELECT COUNT(*) FROM leases WHERE status='held';")"
+  log "held leases remaining after stop: $held (should be 0)"
 }
 
 cmd_status() {
   [[ -f "$APIARY_DB" ]] || die "no database; run 'apiary init <owner/repo>' first"
-  echo "== issues =="
-  db -header -column "SELECT state, COUNT(*) AS n FROM issues GROUP BY state;"
-  echo
-  echo "== decisions by route =="
-  db -header -column "SELECT route, COUNT(*) AS n FROM decisions GROUP BY route;"
-  echo
-  echo "== agents =="
-  db -header -column "SELECT agent_id, state, current_issue, last_heartbeat FROM agents;"
+  echo "== queue depth (active decisions) =="
+  db -header -column "SELECT COALESCE(route,'(awaiting)') AS route, status, COUNT(*) AS n
+                      FROM decisions WHERE superseded=0 GROUP BY route, status ORDER BY route, status;"
+  echo; echo "== issues =="
+  db -header -column "SELECT state, SUM(quarantined) AS quarantined, COUNT(*) AS n
+                      FROM issues GROUP BY state;"
+  echo; echo "== fleet =="
+  db -header -column "SELECT agent_id, state, current_issue, last_heartbeat, nudges,
+                             tokens_since_last_pr AS tokens FROM agents ORDER BY agent_id;"
+  echo; echo "== held leases =="
+  db -header -column "SELECT l.agent_id, i.number AS issue, l.expires_at
+                      FROM leases l JOIN issues i ON i.id=l.issue_id WHERE l.status='held';"
+  echo; echo "== recent attempts =="
+  db -header -column "SELECT f.id, i.number AS issue, f.agent_id, f.outcome,
+                             COALESCE(f.pr_url,'') AS pr, f.hit_token_cap AS cap
+                      FROM fix_attempts f JOIN issues i ON i.id=f.issue_id
+                      ORDER BY f.id DESC LIMIT 10;"
+  echo; echo "== cost (classify) =="
+  db -header -column "SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens),0) AS tokens,
+                             ROUND(COALESCE(SUM(cost_estimate),0),4) AS usd FROM cost;"
+
+  echo; echo "== timers =="
+  case "$(scheduler)" in
+    systemd) local t; for t in "${TIMERS[@]}"; do
+               printf '  %-22s %s\n' "$t.timer" "$(sc is-active "$t.timer" 2>/dev/null || echo inactive)"; done
+             echo; echo "== recent errors (journal, 1h) =="
+             journalctl --user -u 'apiary-*' -p warning --since '-1h' --no-pager 2>/dev/null | tail -n 15 || true ;;
+    launchd) launchctl list 2>/dev/null | grep -i apiary || echo "  (no apiary agents loaded)"
+             echo; echo "== recent errors (logs) =="
+             grep -hiE 'FATAL|WARN|REFUSED' "$APIARY_LOG_DIR"/*.log 2>/dev/null | tail -n 15 || true ;;
+    none)    echo "  (no scheduler; manual mode)" ;;
+  esac
 }
 
 main() {
   local cmd="${1:-}"; shift || true
   case "$cmd" in
-    init)   cmd_init "$@" ;;
-    start)  cmd_start "$@" ;;
-    stop)   cmd_stop "$@" ;;
-    status) cmd_status "$@" ;;
+    init)    cmd_init "$@" ;;
+    install) cmd_install "$@" ;;
+    start)   cmd_start "$@" ;;
+    stop)    cmd_stop "$@" ;;
+    status)  cmd_status "$@" ;;
     ""|-h|--help) usage ;;
     *) die "unknown command: $cmd (try --help)" ;;
   esac
