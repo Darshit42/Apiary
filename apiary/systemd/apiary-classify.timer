@@ -2,7 +2,7 @@
 Description=Apiary classifier timer
 
 [Timer]
-OnBootSec=45s
+OnActiveSec=15s
 OnUnitActiveSec=__CLASSIFY_INTERVAL__
 Persistent=true
 Unit=apiary-classify.service

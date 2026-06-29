@@ -2,7 +2,7 @@
 Description=Apiary dispatch timer
 
 [Timer]
-OnBootSec=60s
+OnActiveSec=20s
 OnUnitActiveSec=__DISPATCH_INTERVAL__
 Persistent=true
 Unit=apiary-dispatch.service
