@@ -70,6 +70,26 @@ exec bash "$APIARY_BIN_DIR/gh-wrapper.sh" "\$@"
 SH
   chmod +x "$shimdir/gh"
 
+  # Stable command names so the allowlist can be tight and exact (rather than
+  # allow-listing 'bash <long path>'). The agent_id is baked in.
+  cat > "$shimdir/apiary-heartbeat" <<SH
+#!/usr/bin/env bash
+exec bash "$APIARY_BIN_DIR/heartbeat.sh" "$agent_id" "\$@"
+SH
+  cat > "$shimdir/apiary-complete" <<SH
+#!/usr/bin/env bash
+exec bash "$APIARY_BIN_DIR/complete.sh" "$agent_id" "\$@"
+SH
+  chmod +x "$shimdir/apiary-heartbeat" "$shimdir/apiary-complete"
+
+  # Scoped permission settings (the execution boundary). Auto-accept edits;
+  # restrict Bash to the configured allowlist. Lives outside the worktree so it
+  # never pollutes the diff; passed to claude via --settings.
+  local allow_json
+  allow_json="$(printf '%s\n' "${APIARY_AGENT_ALLOW[@]}" | jq -R . | jq -cs .)"
+  jq -nc --argjson allow "$allow_json" --arg mode "$APIARY_AGENT_PERMISSION_MODE" \
+     '{permissions:{defaultMode:$mode, allow:$allow, deny:[]}}' > "$agentdir/settings.json"
+
   local real_gh; real_gh="${APIARY_REAL_GH:-$(command -v gh 2>/dev/null || true)}"
 
   cat > "$agentdir/launch.sh" <<SH
@@ -81,7 +101,11 @@ export APIARY_BASE_BRANCH="$base"
 export APIARY_REAL_GH="$real_gh"
 export PATH="$shimdir:\$PATH"
 cd "$worktree"
-exec "$APIARY_CLAUDE_BIN" --append-system-prompt "\$(cat "$APIARY_ROOT/prompts/CLAUDE.md")" --model "$APIARY_FIX_MODEL"
+exec "$APIARY_CLAUDE_BIN" \\
+  --settings "$agentdir/settings.json" \\
+  --permission-mode "$APIARY_AGENT_PERMISSION_MODE" \\
+  --append-system-prompt "\$(cat "$APIARY_ROOT/prompts/CLAUDE.md")" \\
+  --model "$APIARY_FIX_MODEL"
 SH
   chmod +x "$agentdir/launch.sh"
 }
@@ -89,8 +113,8 @@ SH
 render_workorder() {
   local tmpl hb cc
   tmpl="$(cat "$APIARY_ROOT/prompts/workorder.tmpl")"
-  hb="bash \"$APIARY_BIN_DIR/heartbeat.sh\" $agent_id"
-  cc="bash \"$APIARY_BIN_DIR/complete.sh\" $agent_id"
+  hb="apiary-heartbeat"
+  cc="apiary-complete"
   tmpl="${tmpl//<<NUMBER>>/$number}"
   tmpl="${tmpl//<<TITLE>>/$title}"
   tmpl="${tmpl//<<BODY>>/$body}"
@@ -112,14 +136,29 @@ spawn_session() {
   fi
   log "starting tmux session $session"
   tmux new-session -d -s "$session" "bash '$agentdir/launch.sh'"
-  # give claude a moment to come up before sending the order
-  sleep 2
-  local order; order="$(render_workorder)"
-  # THE GOTCHA: send the text and the Enter keypress as TWO separate calls, or
-  # the literal word "Enter" gets typed into the prompt.
-  tmux send-keys -t "$session" -l "$order"
+
+  # Wait for claude's prompt to be READY before sending. Sending too early drops
+  # the keystrokes into a not-yet-initialised REPL (found live: a fixed 2s sleep
+  # lost the whole work order while the welcome screen was still rendering).
+  local i ready=0
+  for ((i = 0; i < 60; i++)); do
+    if tmux capture-pane -t "$session" -p 2>/dev/null | grep -q '❯'; then ready=1; break; fi
+    sleep 1
+  done
+  (( ready )) || log "WARN: claude prompt not detected after 60s; sending anyway"
+
+  # Deliver the multi-line work order as a BRACKETED PASTE, not 'send-keys -l':
+  # literal newlines are delivered as Enter keypresses and would submit the order
+  # after its first line. paste-buffer -p inserts the whole block at once; a
+  # SEPARATE Enter then submits it (also dodging the literal-"Enter" gotcha).
+  local wof="$agentdir/workorder.txt"
+  render_workorder > "$wof"
+  tmux load-buffer -b "apiary-wo-$number" "$wof"
+  sleep 1
+  tmux paste-buffer -p -t "$session" -b "apiary-wo-$number"
+  sleep 1
   tmux send-keys -t "$session" Enter
-  log "work order sent to $session"
+  log "work order pasted + submitted to $session"
 }
 
 main() {

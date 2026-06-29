@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS issues (
     eligible        INTEGER NOT NULL DEFAULT 1,   -- 0 if carrying a skip label
     needs_reclassify INTEGER NOT NULL DEFAULT 0,  -- content changed after a decision
     quarantined     INTEGER NOT NULL DEFAULT 0,   -- supervisor: needs-human, out of fleet
+    quarantine_reason TEXT,                        -- why (e.g. blocked command, token cap)
     scanned_at      TEXT    NOT NULL DEFAULT (datetime('now')),
     UNIQUE(repo, number)
 );
