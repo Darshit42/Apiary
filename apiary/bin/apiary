@@ -145,6 +145,12 @@ cmd_status() {
   echo; echo "== issues =="
   db -header -column "SELECT state, SUM(quarantined) AS quarantined, COUNT(*) AS n
                       FROM issues GROUP BY state;"
+  local nq; nq="$(db "SELECT COUNT(*) FROM issues WHERE quarantined=1;")"
+  if [[ "${nq:-0}" -gt 0 ]]; then
+    echo; echo "== quarantined (needs human) =="
+    db -header -column "SELECT number, substr(COALESCE(quarantine_reason,''),1,80) AS reason
+                        FROM issues WHERE quarantined=1 ORDER BY number;"
+  fi
   echo; echo "== fleet =="
   db -header -column "SELECT agent_id, state, current_issue, last_heartbeat, nudges,
                              tokens_since_last_pr AS tokens FROM agents ORDER BY agent_id;"

@@ -48,9 +48,43 @@ nudge_agent() {  # number
 }
 
 quarantine_issue() {  # issue_id number reason
-  db "UPDATE issues SET quarantined=1 WHERE id=$1;"
+  db "UPDATE issues SET quarantined=1, quarantine_reason=$(sql_str "$3") WHERE id=$1;"
   notify "Apiary: issue #$2 QUARANTINED (needs human): $3"
   log "issue #$2 QUARANTINED: $3"
+}
+
+# Is the agent blocked on a claude permission prompt (an unlisted command)?
+# Such a prompt never resolves itself, so we never nudge/wait — we capture the
+# blocked command, log it, and quarantine to needs-human. Echoes the pane
+# excerpt on stdout when blocked; empty otherwise.
+permission_block_excerpt() {  # number
+  local pane
+  pane="$(tmux capture-pane -t "apiary-agent-$1" -p 2>/dev/null || true)"
+  [[ -n "$pane" ]] || { printf ''; return; }
+  if grep -qE 'Do you want to (run|make|proceed)|allow all|^[[:space:]]*❯?[[:space:]]*1\. Yes' <<<"$pane"; then
+    printf '%s\n' "$pane" | grep -vE '^[[:space:]]*$' | tail -n 22
+  fi
+}
+
+# Quarantine an agent blocked on an unlisted command (requirement: never hang).
+block_quarantine() {  # agent_id issue_id number excerpt
+  local agent="$1" id="$2" number="$3" excerpt="$4"
+  log "agent $agent #$number BLOCKED on permission prompt (unlisted command). Pane excerpt:"
+  printf '%s\n' "$excerpt" | sed 's/^/    blocked| /' >&2
+  kill_session "$number"
+  sqlite3 -bail "$APIARY_DB" <<SQL
+PRAGMA busy_timeout=10000;
+BEGIN IMMEDIATE;
+UPDATE fix_attempts SET outcome='rejected'
+ WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND outcome='pending';
+UPDATE leases SET status='expired'
+ WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND status='held';
+UPDATE agents SET state='idle', current_issue=NULL, nudges=0, last_commit=0, last_progress_at=NULL
+ WHERE agent_id=$(sql_str "$agent");
+COMMIT;
+SQL
+  local reason; reason="blocked on permission prompt (needs allowlist entry): $(printf '%s' "$excerpt" | tr '\n' ' ' | tr -s ' ' | cut -c1-200)"
+  quarantine_issue "$id" "$number" "$reason"
 }
 
 # Kick a doomed agent and reclaim its issue WITHOUT producing a duplicate PR.
@@ -118,6 +152,15 @@ supervise_agent() {  # agent_id
   if (( tokens > APIARY_TOKEN_CAP_PER_ISSUE )); then
     log "agent $agent issue #$number exceeded token cap ($tokens > $APIARY_TOKEN_CAP_PER_ISSUE) — killing"
     kick_and_reclaim "$agent" "$id" "$number" "$branch" 1
+    return
+  fi
+
+  # 2) PERMISSION BLOCK — agent stalled on an unlisted command. Never hang:
+  # log the blocked command and quarantine to needs-human (tight allowlist by
+  # design; widen it from these logs, not by guessing).
+  local blocked; blocked="$(permission_block_excerpt "$number")"
+  if [[ -n "$blocked" ]]; then
+    block_quarantine "$agent" "$id" "$number" "$blocked"
     return
   fi
 
