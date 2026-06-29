@@ -5,6 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# launch.sh spawns the agents' tmux sessions. Without KillMode=process the
+# default control-group kill reaps those sessions the instant this oneshot
+# exits (found live: agents died ~4s after spawn). KillMode=process leaves the
+# spawned tmux servers running after the service finishes.
+KillMode=process
 Environment=APIARY_CONF=__APIARY_CONF__
 ExecStart=/usr/bin/env bash __APIARY_BIN__/dispatch.sh
 # Clean seam: dispatch only claims; the launcher consumes the assignments.

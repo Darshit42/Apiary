@@ -17,6 +17,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Leave the spawned tmux session alive after this oneshot exits (see dispatch).
+KillMode=process
 RemainAfterExit=no
 Restart=on-failure
 RestartSec=10s
