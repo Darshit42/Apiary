@@ -33,6 +33,12 @@ source "$(cd -P "$(dirname "$_src")" && pwd)/lib.sh"
 
 WRAP_EXIT_REFUSED=13
 
+# Recursion guard: if the resolved "real gh" ever loops back into this wrapper,
+# each invocation re-execs us. Track depth across exec via the environment and
+# refuse loudly rather than spin forever (re-pushing the branch each loop).
+APIARY_GH_WRAP_DEPTH=$(( ${APIARY_GH_WRAP_DEPTH:-0} + 1 ))
+export APIARY_GH_WRAP_DEPTH
+
 refuse() {
   log "REFUSED: $*"
   printf 'gh-wrapper: REFUSED: %s\n' "$*" >&2
@@ -49,6 +55,8 @@ real_gh() {
     cand="$d/gh"
     [[ -x "$cand" ]] || continue
     [[ "$(realpath "$cand" 2>/dev/null)" == "$selfreal" ]] && continue
+    # Skip an exec-shim that forwards back into this wrapper (it would recurse).
+    grep -q 'gh-wrapper.sh' "$cand" 2>/dev/null && continue
     printf '%s' "$cand"; return 0
   done
   return 1
@@ -145,6 +153,9 @@ enforce_pr_create() {
 }
 
 main() {
+  if (( APIARY_GH_WRAP_DEPTH > 2 )); then
+    refuse "real gh resolution loops back into the wrapper (set APIARY_REAL_GH to the real gh)"
+  fi
   local sub1="${1:-}" sub2="${2:-}"
   case "$sub1 $sub2" in
     "pr merge")  refuse "merge is disabled in MVP — humans merge, agents never do" ;;
