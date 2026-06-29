@@ -163,7 +163,7 @@ cmd_status() {
   echo; echo "== timers =="
   case "$(scheduler)" in
     systemd) local t; for t in "${TIMERS[@]}"; do
-               printf '  %-22s %s\n' "$t.timer" "$(sc is-active "$t.timer" 2>/dev/null || echo inactive)"; done
+               printf '  %-24s %s\n' "$t.timer" "$(sc is-active "$t.timer" 2>/dev/null || true)"; done
              echo; echo "== recent errors (journal, 1h) =="
              journalctl --user -u 'apiary-*' -p warning --since '-1h' --no-pager 2>/dev/null | tail -n 15 || true ;;
     launchd) launchctl list 2>/dev/null | grep -i apiary || echo "  (no apiary agents loaded)"
