@@ -235,6 +235,24 @@ reclaim_all() {
   log "drain complete"
 }
 
+# Reap tmux sessions whose issue no longer holds a lease (completed or
+# reclaimed). A mid-fix agent still holds its lease, so this never kills live
+# work — it only cleans up after a clean completion or a reclaim.
+reap_orphan_sessions() {
+  command -v tmux >/dev/null 2>&1 || return 0
+  local s num held
+  while read -r s; do
+    [[ "$s" == apiary-agent-* ]] || continue
+    num="${s#apiary-agent-}"
+    [[ "$num" =~ ^[0-9]+$ ]] || continue
+    held="$(db "SELECT 1 FROM leases l JOIN issues i ON i.id=l.issue_id
+                WHERE i.number=$num AND l.status='held' LIMIT 1;")"
+    if [[ -z "$held" ]]; then
+      tmux kill-session -t "$s" 2>/dev/null && log "reaped orphan session $s (no held lease)"
+    fi
+  done < <(tmux ls -F '#{session_name}' 2>/dev/null || true)
+}
+
 main() {
   if [[ "${1:-}" == "--reclaim-all" ]]; then reclaim_all; return; fi
   single_instance supervisor
@@ -246,6 +264,7 @@ main() {
   else
     for a in $agents; do supervise_agent "$a"; done
   fi
+  reap_orphan_sessions
   log "supervisor cycle done"
 }
 
