@@ -121,12 +121,25 @@ check_tests() {
   fi
 }
 
+# Push the fully-validated branch so `gh pr create` has a remote head to target.
+# The enforcer owns this: it only runs after tests/protected/scope/lease all
+# pass, and doing it here means a non-interactive `gh pr create` never hangs
+# waiting to push (found live: an unpushed branch hung gh with no TTY).
+push_branch() {
+  local top cur
+  top="$(git rev-parse --show-toplevel)"
+  cur="$(git -C "$top" rev-parse --abbrev-ref HEAD)"
+  log "pushing validated branch $cur to origin"
+  git -C "$top" push -u origin "$cur" 1>&2 || refuse "git push failed for branch $cur"
+}
+
 enforce_pr_create() {
   log "enforcing gh pr create for issue #${APIARY_ISSUE_NUMBER:-?}"
   require_lease         # 4
   check_protected_diff  # 3 (authoritative)
   check_scope           # 5
   check_tests           # 2
+  push_branch           # branch must exist on origin for pr create
   log "all enforcer gates passed — forwarding pr create to real gh"
   forward "$@"
 }

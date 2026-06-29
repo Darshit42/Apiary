@@ -60,7 +60,7 @@ record_existing() {  # issue_id branch pr_url
 # anything else fails — leaving no half-claim (rolled back).
 try_claim() {  # issue_id agent_id branch
   sqlite3 -bail "$APIARY_DB" <<SQL 2>/dev/null
-PRAGMA busy_timeout=10000;
+.timeout 10000
 BEGIN IMMEDIATE;
 INSERT INTO leases(issue_id, agent_id, acquired_at, expires_at, status)
   VALUES($1, $(sql_str "$2"), datetime('now'),

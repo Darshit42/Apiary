@@ -73,7 +73,7 @@ block_quarantine() {  # agent_id issue_id number excerpt
   printf '%s\n' "$excerpt" | sed 's/^/    blocked| /' >&2
   kill_session "$number"
   sqlite3 -bail "$APIARY_DB" <<SQL
-PRAGMA busy_timeout=10000;
+.timeout 10000
 BEGIN IMMEDIATE;
 UPDATE fix_attempts SET outcome='rejected'
  WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND outcome='pending';
@@ -99,7 +99,7 @@ kick_and_reclaim() {  # agent_id issue_id number branch hit_cap
   local pr_url; pr_url="$(gh_open_pr_url "$branch")"
   if [[ -n "$pr_url" ]]; then
     sqlite3 -bail "$APIARY_DB" <<SQL
-PRAGMA busy_timeout=10000;
+.timeout 10000
 BEGIN IMMEDIATE;
 UPDATE fix_attempts SET outcome='pr_opened', pr_url=$(sql_str "$pr_url")
  WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND outcome='pending';
@@ -118,7 +118,7 @@ SQL
 
   # Single transaction: close the attempt, expire the lease, free the slot.
   sqlite3 -bail "$APIARY_DB" <<SQL
-PRAGMA busy_timeout=10000;
+.timeout 10000
 BEGIN IMMEDIATE;
 UPDATE fix_attempts SET outcome='rejected', hit_token_cap=$hit_cap
  WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND outcome='pending';

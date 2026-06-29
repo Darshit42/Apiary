@@ -22,7 +22,7 @@ issue_id="$(db "SELECT current_issue FROM agents WHERE agent_id=$(sql_str "$agen
 [[ -n "$issue_id" ]] || die "agent $agent_id has no current_issue"
 
 sqlite3 -bail "$APIARY_DB" <<SQL
-PRAGMA busy_timeout=10000;
+.timeout 10000
 BEGIN IMMEDIATE;
 UPDATE fix_attempts
    SET pr_url=$(sql_str "$pr_url"), outcome='pr_opened',
