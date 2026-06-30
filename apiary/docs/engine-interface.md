@@ -29,7 +29,7 @@ All `GET`, all read-only. Collections wrap rows with a `generated_at` timestamp.
 | `/v1/queue`      | `{generated_at, issues:[{number, title, state, url, quarantined, quarantine_reason, route, decision_status, low_confidence_review, category, confidence}]}` |
 | `/v1/decisions`  | `{generated_at, decisions:[{issue_number, gates_passed, tripped_gates[], category, confidence, confidence_inputs{}, route, status, reasons[], low_confidence_review, classifier_version, prompt_version, superseded, decided_at}]}` |
 | `/v1/attempts`   | `{generated_at, attempts:[{issue_number, agent_id, branch, pr_url, tests_passed, tokens_used, cost_estimate, hit_token_cap, outcome, created_at}]}` |
-| `/v1/cost`       | `{generated_at, classify:{calls, tokens, usd}, by_phase:[{phase, calls, tokens, usd}]}` |
+| `/v1/cost`       | `{generated_at, classify:{calls, tokens, usd}, by_phase:[{phase, calls, tokens, usd}], by_issue:[{issue_number, phase, tokens, usd}]}` |
 
 JSON columns (`tripped_gates`, `confidence_inputs`, `reasons`) are parsed into real
 JSON, not returned as strings.

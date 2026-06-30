@@ -136,10 +136,19 @@ def cost(con) -> dict:
                COALESCE(SUM(cost_estimate),0) AS usd
         FROM cost GROUP BY phase
     """)
+    # Per-issue/per-phase breakdown so a consumer can attribute spend by route
+    # (e.g. fleet-only classify cost). Additive to the contract.
+    by_issue = _rows(con, """
+        SELECT i.number AS issue_number, c.phase,
+               COALESCE(SUM(c.total_tokens),0) AS tokens,
+               COALESCE(SUM(c.cost_estimate),0) AS usd
+        FROM cost c JOIN issues i ON i.id = c.issue_id
+        GROUP BY i.number, c.phase
+    """)
     return {"generated_at": _now(),
             "classify": {"calls": summary["calls"], "tokens": summary["tokens"],
                          "usd": summary["usd"]},
-            "by_phase": by_phase}
+            "by_phase": by_phase, "by_issue": by_issue}
 
 
 ROUTES = {
