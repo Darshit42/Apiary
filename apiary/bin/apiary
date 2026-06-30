@@ -23,8 +23,17 @@ usage: apiary <command> [args]
   start               install + enable + start all timers (idempotent)
   stop                drain in-flight agents cleanly, then stop timers
   status              show fleet state, queue depth, recent attempts, timers
+  export              run the read-only JSON export server (engine<->backend)
 EOF
   exit 2
+}
+
+cmd_export() {
+  [[ -f "$APIARY_DB" ]] || die "no database; run 'apiary init <owner/repo>' first"
+  need python3
+  APIARY_DB="$APIARY_DB" \
+  APIARY_EXPORT_ADDR="${APIARY_EXPORT_ADDR:-127.0.0.1:8787}" \
+    exec python3 "$APIARY_BIN_DIR/export-server.py"
 }
 
 # --- scheduler detection / helpers -----------------------------------------
@@ -187,6 +196,7 @@ main() {
     start)   cmd_start "$@" ;;
     stop)    cmd_stop "$@" ;;
     status)  cmd_status "$@" ;;
+    export)  cmd_export "$@" ;;
     ""|-h|--help) usage ;;
     *) die "unknown command: $cmd (try --help)" ;;
   esac
