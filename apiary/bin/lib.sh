@@ -77,6 +77,28 @@ single_instance() {
   log "$job lock contended; exiting"; exit 0
 }
 
+# --- tmux pane inspection (spawn-time readiness / delivery confirmation) -----
+# The work-order-lost bug was a CLI-not-ready race at session start. These let
+# the spawner detect readiness and CONFIRM delivery rather than assume it.
+tmux_pane() { tmux capture-pane -t "$1" -p 2>/dev/null; }
+
+# Does the pane currently contain a line matching the ERE?
+tmux_pane_has() { tmux_pane "$1" | grep -qE "$2"; }
+
+# The REPL is READY for input when its live input affordances are on screen
+# (the bottom hint bar / interrupt hint). This is more specific than the bare
+# prompt glyph, which also appears in the not-yet-ready welcome art.
+tmux_wait_ready() {  # session timeout_secs
+  local s="$1" t="$2" i
+  for ((i = 0; i < t; i++)); do
+    if tmux_pane_has "$s" 'for shortcuts|accept edits|esc to interrupt|⏵⏵'; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 # Best-effort notification (ntfy topic). Always logs; pushes if curl is present.
 notify() {
   log "NOTIFY: $*"

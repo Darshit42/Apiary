@@ -126,39 +126,69 @@ render_workorder() {
   printf '%s' "$tmpl"
 }
 
+# Deliver the work order and CONFIRM it landed (the whole bug was assuming it
+# did). Bracketed paste (not send-keys -l, whose literal newlines would submit
+# after line 1), confirm the pane shows the pasted content, THEN a separate Enter
+# to submit. One retry, then fail. Returns non-zero if delivery is unconfirmed.
+deliver_workorder() {  # session wof
+  local session="$1" wof="$2" attempt j
+  for attempt in 1 2; do
+    tmux load-buffer -b "apiary-wo-$number" "$wof"
+    tmux paste-buffer -p -t "$session" -b "apiary-wo-$number"
+    # Confirm the paste is actually in the input (collapsed placeholder for a
+    # large paste, or the work-order text inline for a small one).
+    for ((j = 0; j < 10; j++)); do
+      if tmux_pane_has "$session" 'Pasted text|WORK ORDER — Apiary issue'; then
+        tmux send-keys -t "$session" Enter    # separate Enter submits it
+        log "work order delivery CONFIRMED to $session (attempt $attempt)"
+        return 0
+      fi
+      sleep 1
+    done
+    log "work order paste NOT confirmed on $session (attempt $attempt); retrying"
+  done
+  return 1
+}
+
+# Signal the supervisor to reclaim a session that failed to start. We do NOT
+# reclaim here (the supervisor is the single owner of reclamation): we kill the
+# half-started session and backdate the heartbeat so the next supervisor cycle
+# classifies the agent DEAD -> kick + reclaim.
+fail_to_supervisor() {  # reason
+  log "agent $agent_id FAILED TO START (#$number): $1 — signalling supervisor to reclaim"
+  tmux kill-session -t "apiary-agent-$number" 2>/dev/null || true
+  db "UPDATE agents SET last_heartbeat=datetime('now','-$((APIARY_HEARTBEAT_DEAD + 60)) seconds')
+      WHERE agent_id=$(sql_str "$agent_id");"
+}
+
+# Returns non-zero on failed start so main() can hand off to the supervisor.
 spawn_session() {
   need tmux
   need "$APIARY_CLAUDE_BIN"
   local session="apiary-agent-$number"
   if tmux has-session -t "$session" 2>/dev/null; then
     log "tmux session $session already exists; not respawning"
-    return
+    return 0
   fi
   log "starting tmux session $session"
   tmux new-session -d -s "$session" "bash '$agentdir/launch.sh'"
 
-  # Wait for claude's prompt to be READY before sending. Sending too early drops
-  # the keystrokes into a not-yet-initialised REPL (found live: a fixed 2s sleep
-  # lost the whole work order while the welcome screen was still rendering).
-  local i ready=0
-  for ((i = 0; i < 60; i++)); do
-    if tmux capture-pane -t "$session" -p 2>/dev/null | grep -q '❯'; then ready=1; break; fi
-    sleep 1
-  done
-  (( ready )) || log "WARN: claude prompt not detected after 60s; sending anyway"
-
-  # Deliver the multi-line work order as a BRACKETED PASTE, not 'send-keys -l':
-  # literal newlines are delivered as Enter keypresses and would submit the order
-  # after its first line. paste-buffer -p inserts the whole block at once; a
-  # SEPARATE Enter then submits it (also dodging the literal-"Enter" gotcha).
   local wof="$agentdir/workorder.txt"
   render_workorder > "$wof"
-  tmux load-buffer -b "apiary-wo-$number" "$wof"
-  sleep 1
-  tmux paste-buffer -p -t "$session" -b "apiary-wo-$number"
-  sleep 1
-  tmux send-keys -t "$session" Enter
-  log "work order pasted + submitted to $session"
+
+  # 1) DETECT readiness — do not blast keys into a not-yet-initialised REPL.
+  if ! tmux_wait_ready "$session" "${APIARY_AGENT_READY_TIMEOUT:-60}"; then
+    fail_to_supervisor "REPL never became ready within ${APIARY_AGENT_READY_TIMEOUT:-60}s"
+    return 1
+  fi
+  log "session $session ready for input"
+
+  # 2) DELIVER + CONFIRM (retry once, then fail).
+  if ! deliver_workorder "$session" "$wof"; then
+    fail_to_supervisor "work order delivery unconfirmed after retry"
+    return 1
+  fi
+  return 0
 }
 
 main() {
@@ -174,8 +204,12 @@ main() {
     log "DRYRUN: rendered work order -> $agentdir/workorder.txt"
     return
   fi
-  spawn_session
-  log "agent $agent_id launched for issue #$number (branch $branch)"
+  if spawn_session; then
+    log "agent $agent_id launched for issue #$number (branch $branch)"
+  else
+    log "agent $agent_id spawn failed for issue #$number; left for supervisor reclaim"
+    return 1
+  fi
 }
 
 main "$@"
