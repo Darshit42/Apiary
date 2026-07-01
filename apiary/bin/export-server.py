@@ -88,7 +88,7 @@ def fleet(con) -> dict:
 def queue(con) -> dict:
     issues = _rows(con, """
         SELECT i.number, i.title, i.state, i.url, i.quarantined,
-               i.quarantine_reason,
+               i.quarantine_reason, i.blocked_reason, i.overlap_skips,
                d.route, d.status AS decision_status,
                d.low_confidence_review, d.category, d.confidence
         FROM issues i
