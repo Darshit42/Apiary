@@ -133,21 +133,40 @@ check_tests() {
 # The enforcer owns this: it only runs after tests/protected/scope/lease all
 # pass, and doing it here means a non-interactive `gh pr create` never hangs
 # waiting to push (found live: an unpushed branch hung gh with no TTY).
+# Rebase-before-PR (belt & suspenders to dispatch serialization): rebase the
+# finished branch onto the CURRENT base and re-validate, so a conflict from work
+# that landed while the agent ran is caught here — before the PR — rather than at
+# merge time. If the rebase itself conflicts, that is the escalate trigger; we do
+# NOT auto-resolve conflict markers.
+rebase_onto_base() {
+  local top base; top="$(git rev-parse --show-toplevel)"; base="${APIARY_BASE_BRANCH:-main}"
+  git -C "$top" fetch -q origin "$base" 2>/dev/null || true
+  log "rebase-before-PR: rebasing onto origin/$base"
+  if ! git -C "$top" rebase "origin/$base" 1>&2; then
+    git -C "$top" rebase --abort >/dev/null 2>&1 || true
+    refuse "rebase onto origin/$base has conflicts — human resolution required (conflict markers are never auto-resolved)"
+  fi
+}
+
 push_branch() {
   local top cur
   top="$(git rev-parse --show-toplevel)"
   cur="$(git -C "$top" rev-parse --abbrev-ref HEAD)"
   log "pushing validated branch $cur to origin"
-  git -C "$top" push -u origin "$cur" 1>&2 || refuse "git push failed for branch $cur"
+  # --force-with-lease: the branch may have been rewritten by the rebase; safe
+  # (won't clobber someone else's push), and a no-op force for a fresh branch.
+  git -C "$top" push --force-with-lease -u origin "$cur" 1>&2 \
+    || refuse "git push failed for branch $cur"
 }
 
 enforce_pr_create() {
   log "enforcing gh pr create for issue #${APIARY_ISSUE_NUMBER:-?}"
-  require_lease         # 4
-  check_protected_diff  # 3 (authoritative)
+  require_lease         # 4  valid lease
+  rebase_onto_base      #    rebase onto current base (conflict -> escalate)
+  check_protected_diff  # 3  authoritative protected-path veto on the rebased diff
   check_scope           # 5
-  check_tests           # 2
-  push_branch           # branch must exist on origin for pr create
+  check_tests           # 2  re-run the test gate on the rebased tree
+  push_branch           #    branch must exist on origin for pr create
   log "all enforcer gates passed — forwarding pr create to real gh"
   forward "$@"
 }
