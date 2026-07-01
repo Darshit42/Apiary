@@ -116,6 +116,27 @@ glob_to_regex() {
   printf '%s' "$re"
 }
 
+# Do two predicted-area JSON arrays overlap? Echoes a shared path and returns 0
+# on overlap; returns 1 otherwise. Overlap = an exact path match, or a glob in
+# one side matching a path on the other. Conservative by design: this is an
+# advisory scheduling hint, and a FALSE overlap only serializes two issues that
+# could have run in parallel (slower, still correct).
+overlap_path() {  # a_json b_json
+  local a="$1" b="$2" pa pb re
+  local -a bl=()
+  while IFS= read -r pb; do [[ -n "$pb" ]] && bl+=("$pb"); done \
+    < <(printf '%s' "$b" | jq -r '.[]? // empty' 2>/dev/null)
+  while IFS= read -r pa; do
+    [[ -n "$pa" ]] || continue
+    for pb in "${bl[@]}"; do
+      [[ "$pa" == "$pb" ]] && { printf '%s' "$pa"; return 0; }
+      if [[ "$pa" == *[*?]* ]]; then re="$(glob_to_regex "$pa")"; [[ "$pb" =~ ^${re}$ ]] && { printf '%s' "$pb"; return 0; }; fi
+      if [[ "$pb" == *[*?]* ]]; then re="$(glob_to_regex "$pb")"; [[ "$pa" =~ ^${re}$ ]] && { printf '%s' "$pa"; return 0; }; fi
+    done
+  done < <(printf '%s' "$a" | jq -r '.[]? // empty' 2>/dev/null)
+  return 1
+}
+
 # Does a path match any glob in APIARY_PROTECTED_PATHS? Used by the classifier
 # pre-filter (cheap) and — authoritatively — by the gh-wrapper enforcer.
 path_is_protected() {

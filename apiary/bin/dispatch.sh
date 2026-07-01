@@ -55,16 +55,31 @@ record_existing() {  # issue_id branch pr_url
              $( [[ -n "$3" ]] && sql_str "$3" || echo NULL ), $(sql_str "$outcome"));"
 }
 
+# Coordination read (stigmergy): echo "#<n> (<shared file>)" of the first
+# in-flight (held) claim whose claimed_area overlaps the candidate's area, else
+# empty. This is the beads read — durable ledger state, no agent messaging.
+overlapping_held_claim() {  # candidate_area_json exclude_issue_id
+  local cand="$1" exclude="$2" hnum harea shared
+  while IFS='|' read -r hnum harea; do
+    [[ -n "$hnum" ]] || continue
+    shared="$(overlap_path "$cand" "$harea")" || continue
+    printf '#%s (%s)' "$hnum" "$shared"; return 0
+  done < <(db "SELECT i.number, COALESCE(l.claimed_area,'[]')
+               FROM leases l JOIN issues i ON i.id=l.issue_id
+               WHERE l.status='held' AND l.issue_id != $exclude;")
+  return 1
+}
+
 # Atomic claim: lease + agent assignment + pending fix_attempt in ONE
 # transaction. Returns non-zero if a unique index rejects the claim (raced) or
 # anything else fails — leaving no half-claim (rolled back).
-try_claim() {  # issue_id agent_id branch
+try_claim() {  # issue_id agent_id branch claimed_area_json
   sqlite3 -bail "$APIARY_DB" <<SQL 2>/dev/null
 .timeout 10000
 BEGIN IMMEDIATE;
-INSERT INTO leases(issue_id, agent_id, acquired_at, expires_at, status)
+INSERT INTO leases(issue_id, agent_id, acquired_at, expires_at, status, claimed_area)
   VALUES($1, $(sql_str "$2"), datetime('now'),
-         datetime('now', '+$APIARY_LEASE_TTL seconds'), 'held');
+         datetime('now', '+$APIARY_LEASE_TTL seconds'), 'held', $(sql_str "$4"));
 UPDATE agents SET state='working', current_issue=$1, last_heartbeat=datetime('now')
   WHERE agent_id=$(sql_str "$2") AND state='idle';
 INSERT INTO fix_attempts(issue_id, agent_id, branch, outcome)
@@ -101,7 +116,7 @@ SQL
 )"
   [[ -n "$candidates" ]] || { log "no fleet candidates available"; return; }
 
-  local claimed=0 line id number branch agent
+  local claimed=0 id number branch agent cand_area skips blocker
   while IFS='|' read -r id number; do
     [[ -n "$id" ]] || continue
     (( claimed >= free )) && break
@@ -115,13 +130,35 @@ SQL
       continue
     fi
 
+    # --- stigmergy coordination: serialize overlapping work ---
+    # Read the ledger fresh: if this issue's predicted area overlaps an in-flight
+    # claim, defer it (don't run two agents on the same files at once). This is a
+    # scheduling hint, never a gate. Anti-strand: after MAX_OVERLAP_SKIPS it runs
+    # anyway so a wrong prediction can never permanently strand real work.
+    cand_area="$(db "SELECT COALESCE(predicted_paths,'[]') FROM issues WHERE id=$id;")"
+    skips="$(db "SELECT overlap_skips FROM issues WHERE id=$id;")"
+    if (( skips < APIARY_MAX_OVERLAP_SKIPS )); then
+      blocker="$(overlapping_held_claim "$cand_area" "$id" || true)"
+      if [[ -n "$blocker" ]]; then
+        db "UPDATE issues SET overlap_skips=overlap_skips+1,
+            blocked_reason=$(sql_str "overlaps $blocker in-flight") WHERE id=$id;"
+        log "issue #$number DEFERRED: overlaps $blocker (skip $((skips+1))/$APIARY_MAX_OVERLAP_SKIPS)"
+        continue
+      fi
+    else
+      log "issue #$number overlap-skip limit ($skips) reached — claiming despite overlap (rebase-before-PR is the backstop)"
+    fi
+
     # Grab a free agent slot (advisory; the per-agent unique index is final).
     agent="$(db "SELECT agent_id FROM agents WHERE state='idle' ORDER BY agent_id LIMIT 1;")"
     [[ -n "$agent" ]] || { log "no idle agent slot; stopping"; break; }
 
-    if try_claim "$id" "$agent" "$branch"; then
+    if try_claim "$id" "$agent" "$branch" "$cand_area"; then
       claimed=$(( claimed + 1 ))
-      log "issue #$number CLAIMED by $agent (branch $branch, lease TTL ${APIARY_LEASE_TTL}s)"
+      # Claimed: clear the deferral state (fresh start; counter only accrues while
+      # consecutively blocked).
+      db "UPDATE issues SET overlap_skips=0, blocked_reason=NULL WHERE id=$id;"
+      log "issue #$number CLAIMED by $agent (branch $branch, area=$cand_area, lease TTL ${APIARY_LEASE_TTL}s)"
     else
       log "issue #$number claim lost to a race or failed; skipping"
     fi
