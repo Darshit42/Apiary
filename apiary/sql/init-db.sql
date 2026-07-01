@@ -23,6 +23,11 @@ CREATE TABLE IF NOT EXISTS issues (
     needs_reclassify INTEGER NOT NULL DEFAULT 0,  -- content changed after a decision
     quarantined     INTEGER NOT NULL DEFAULT 0,   -- supervisor: needs-human, out of fleet
     quarantine_reason TEXT,                        -- why (e.g. blocked command, token cap)
+    -- Coordination (beads): scheduling state when an issue is deferred because its
+    -- predicted area overlaps an in-flight claim. blocked_reason is human-readable;
+    -- overlap_skips is the anti-strand/livelock counter (see APIARY_MAX_OVERLAP_SKIPS).
+    blocked_reason  TEXT,
+    overlap_skips   INTEGER NOT NULL DEFAULT 0,
     scanned_at      TEXT    NOT NULL DEFAULT (datetime('now')),
     UNIQUE(repo, number)
 );
@@ -67,7 +72,12 @@ CREATE TABLE IF NOT EXISTS leases (
     agent_id    TEXT    NOT NULL,
     acquired_at TEXT    NOT NULL DEFAULT (datetime('now')),
     expires_at  TEXT    NOT NULL,
-    status      TEXT    NOT NULL DEFAULT 'held'  -- held | expired | released
+    status      TEXT    NOT NULL DEFAULT 'held', -- held | expired | released
+    -- Stigmergy coordination (beads): the predicted files this claim will touch,
+    -- copied from the issue's predicted_paths AT CLAIM TIME. ADVISORY scheduling
+    -- hint only (predicted_paths is not ground truth) — never a gate. The
+    -- gh-wrapper's protected-path check on the ACTUAL diff remains authoritative.
+    claimed_area TEXT                            -- json array of paths/globs
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_one_held
     ON leases(issue_id) WHERE status = 'held';
