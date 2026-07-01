@@ -77,6 +77,26 @@ single_instance() {
   log "$job lock contended; exiting"; exit 0
 }
 
+# Detect a repo's stack(s) from marker files (space-separated names). Used to
+# scope the agent Bash allowlist to what the repo actually needs — a Python repo
+# gets python3, a Node repo gets node/npm — instead of a permissive superset.
+detect_stacks() {  # repo_path
+  local r="$1" out=""
+  [[ -d "$r" ]] || { printf ''; return 0; }
+  if [[ -f "$r/requirements.txt" || -f "$r/pyproject.toml" || -f "$r/setup.py" || -f "$r/Pipfile" ]] \
+     || [[ -n "$(find "$r" -maxdepth 3 -name '*.py' -not -path '*/node_modules/*' -print -quit 2>/dev/null)" ]]; then
+    out+=" python"
+  fi
+  if [[ -f "$r/package.json" ]] \
+     || [[ -n "$(find "$r" -maxdepth 3 -name package.json -not -path '*/node_modules/*' -print -quit 2>/dev/null)" ]]; then
+    out+=" node"
+  fi
+  [[ -f "$r/go.mod" ]] && out+=" go"
+  [[ -f "$r/Cargo.toml" ]] && out+=" rust"
+  [[ -f "$r/Makefile" || -f "$r/makefile" || -f "$r/GNUmakefile" ]] && out+=" make"
+  printf '%s' "${out# }"
+}
+
 # --- tmux pane inspection (spawn-time readiness / delivery confirmation) -----
 # The work-order-lost bug was a CLI-not-ready race at session start. These let
 # the spawner detect readiness and CONFIRM delivery rather than assume it.

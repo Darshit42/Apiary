@@ -22,6 +22,31 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 need git
 
+# Compose the agent Bash allowlist: BASE + the test command's binary + the
+# detected repo stack(s). An explicit APIARY_AGENT_ALLOW overrides everything.
+# Echoes one allow rule per line.
+build_allowlist() {
+  if [[ -n "${APIARY_AGENT_ALLOW:-}" ]]; then
+    printf '%s\n' "${APIARY_AGENT_ALLOW[@]}"
+    return 0
+  fi
+  local -a allow=("${APIARY_AGENT_ALLOW_BASE[@]}")
+  local testbin="${APIARY_TEST_CMD%% *}"
+  [[ -n "$testbin" ]] && allow+=("Bash($testbin:*)")
+  local stacks s arrname
+  stacks="$(detect_stacks "$APIARY_REPO_PATH")"
+  for s in $stacks; do
+    arrname="APIARY_ALLOW_$s"
+    if declare -p "$arrname" >/dev/null 2>&1; then
+      local -n ref="$arrname"          # nameref: expand the per-stack array
+      allow+=("${ref[@]}")
+      unset -n ref
+    fi
+  done
+  log "agent allowlist scoped to stacks=[${stacks:-none}] test=[${testbin:-none}]"
+  printf '%s\n' "${allow[@]}"
+}
+
 agent_id="${1:-}"
 [[ -n "$agent_id" ]] || die "usage: agent.sh <agent_id>"
 
@@ -83,10 +108,10 @@ SH
   chmod +x "$shimdir/apiary-heartbeat" "$shimdir/apiary-complete"
 
   # Scoped permission settings (the execution boundary). Auto-accept edits;
-  # restrict Bash to the configured allowlist. Lives outside the worktree so it
+  # restrict Bash to the STACK-SCOPED allowlist. Lives outside the worktree so it
   # never pollutes the diff; passed to claude via --settings.
   local allow_json
-  allow_json="$(printf '%s\n' "${APIARY_AGENT_ALLOW[@]}" | jq -R . | jq -cs .)"
+  allow_json="$(build_allowlist | jq -R . | jq -cs 'map(select(length>0))')"
   jq -nc --argjson allow "$allow_json" --arg mode "$APIARY_AGENT_PERMISSION_MODE" \
      '{permissions:{defaultMode:$mode, allow:$allow, deny:[]}}' > "$agentdir/settings.json"
 
