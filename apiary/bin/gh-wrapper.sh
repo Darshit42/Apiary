@@ -176,6 +176,11 @@ main() {
     refuse "real gh resolution loops back into the wrapper (set APIARY_REAL_GH to the real gh)"
   fi
   local sub1="${1:-}" sub2="${2:-}"
+  # Refuse blocking CI-watch commands outright — they are the seed of unbounded
+  # poll loops that leak and drain the GitHub rate limit. Agents don't wait on CI.
+  if [[ "$sub1 $sub2" == "run watch" ]] || printf '%s ' "$@" | grep -q -- '--watch'; then
+    refuse "CI-watch is disabled (poll-loop / rate-limit protection); open the PR and finish"
+  fi
   case "$sub1 $sub2" in
     "pr merge")  refuse "merge is disabled in MVP — humans merge, agents never do" ;;
     "pr create") enforce_pr_create "$@" ;;

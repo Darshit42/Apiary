@@ -253,6 +253,50 @@ reap_orphan_sessions() {
   done < <(tmux ls -F '#{session_name}' 2>/dev/null || true)
 }
 
+# Kill leaked GitHub poll/watch shells. AI CLIs sometimes background an unbounded
+# "wait for CI" loop (until gh run view ...; sleep) that outlives its session and
+# silently drains the GitHub rate limit -> 403s stall the fleet.
+#
+# A leak is: an agent-spawned process (cwd under the worktree root) that matches a
+# poll/watch pattern but is NO LONGER under any live agent session's process tree
+# (its session died, it was backgrounded and survived). This is systemd-safe
+# (does not rely on PPID==1, which is wrong when a user-manager subreaper adopts
+# orphans) and scoped (never touches a live agent's gh call, nor your own terminal
+# gh, which is not under the worktree root).
+reap_leaked_polls() {
+  command -v ps >/dev/null 2>&1 || return 0
+  local wt="${APIARY_WORKTREE_ROOT%/}"
+  [[ -n "$wt" ]] || return 0
+
+  # PIDs that are pane leaders of LIVE agent sessions (spare their subtrees).
+  local -A live=()
+  local pp
+  while read -r pp; do
+    [[ "$pp" =~ ^[0-9]+$ ]] && live[$pp]=1
+  done < <(tmux list-panes -a -F '#{session_name} #{pane_pid}' 2>/dev/null \
+             | awk '/^apiary-agent-/{print $2}' || true)
+
+  local pid args cwd p ppid guard spared
+  while read -r pid args; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
+    [[ -n "$cwd" && "$cwd" == "$wt"* ]] || continue          # agent-spawned only
+    # Walk UP from the candidate: spare it if any ancestor is a live agent pane
+    # (robust to intermediate shells; systemd-safe — doesn't rely on PPID==1).
+    p="$pid"; guard=0; spared=0
+    while [[ "$p" =~ ^[0-9]+$ && "$p" != "1" && "$guard" -lt 40 ]]; do
+      if [[ -n "${live[$p]:-}" ]]; then spared=1; break; fi
+      ppid="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+      [[ -z "$ppid" || "$ppid" == "$p" ]] && break
+      p="$ppid"; guard=$((guard + 1))
+    done
+    [[ "$spared" == "1" ]] && continue
+    kill "$pid" 2>/dev/null && log "reaped leaked poll shell pid=$pid ($args)"
+  done < <(ps -eo pid=,args= 2>/dev/null \
+             | grep -E 'gh run (view|watch)|gh pr checks|--watch|until +gh|while +gh' \
+             | grep -v grep || true)
+}
+
 main() {
   if [[ "${1:-}" == "--reclaim-all" ]]; then reclaim_all; return; fi
   single_instance supervisor
@@ -265,6 +309,7 @@ main() {
     for a in $agents; do supervise_agent "$a"; done
   fi
   reap_orphan_sessions
+  reap_leaked_polls
   log "supervisor cycle done"
 }
 
