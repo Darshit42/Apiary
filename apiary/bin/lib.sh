@@ -130,6 +130,25 @@ notify() {
 # Escape a string for safe embedding inside single-quoted SQL.
 sql_str() { printf "'%s'" "${1//\'/\'\'}"; }
 
+# Append a health/lifecycle event to the durable timeline (see events table).
+# emit_event <kind> [agent_id] [issue_number] [detail]
+emit_event() {
+  local kind="$1" agent="${2:-}" issue="${3:-}" detail="${4:-}"
+  db "INSERT INTO events(kind, agent_id, issue_number, detail) VALUES(
+        $(sql_str "$kind"),
+        $( [[ -n "$agent" ]] && sql_str "$agent" || echo NULL ),
+        $( [[ "$issue" =~ ^[0-9]+$ ]] && echo "$issue" || echo NULL ),
+        $( [[ -n "$detail" ]] && sql_str "$detail" || echo NULL ));" 2>/dev/null || true
+}
+
+# Record that a periodic component just ran (the "timers firing?" signal).
+record_cycle() {  # component
+  db "INSERT INTO job_runs(component, last_run_at, runs)
+      VALUES($(sql_str "$1"), datetime('now'), 1)
+      ON CONFLICT(component) DO UPDATE SET last_run_at=datetime('now'), runs=runs+1;" \
+      2>/dev/null || true
+}
+
 # Convert a gitignore-style glob into an anchored ERE. Pure bash (no sed) for
 # portability.
 #   **/   -> (.*/)?    (matches in all dirs, including root)

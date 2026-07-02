@@ -141,3 +141,42 @@ CREATE TABLE IF NOT EXISTS cost (
 );
 CREATE INDEX IF NOT EXISTS idx_cost_issue ON cost(issue_id);
 CREATE INDEX IF NOT EXISTS idx_cost_phase ON cost(phase);
+
+-- ---------------------------------------------------------------------------
+-- events: append-only health/lifecycle TIMELINE. The supervisor ladder + reaper
+-- + agent spawn already have these moments; this persists them durably (they were
+-- only logged to journald before) so an unattended run can be judged after the
+-- fact. This is the timeline behind the dashboard's activity feed + uptime.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts            TEXT    NOT NULL DEFAULT (datetime('now')),
+    kind          TEXT    NOT NULL,   -- agent_spawned|healthy|stuck|nudged|kicked|
+                                      -- reclaimed|quarantined|token_cap_kill|pr_opened|
+                                      -- fail_to_start|session_reaped|poll_reaped|
+                                      -- lease_extended|deferred|blocked_permission
+    agent_id      TEXT,
+    issue_number  INTEGER,
+    detail        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_ts   ON events(ts);
+CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
+
+-- job_runs: last cycle timestamp per periodic component. Powers the "are the
+-- timers firing?" liveness signal (a stale newest-cycle == the loop stalled).
+CREATE TABLE IF NOT EXISTS job_runs (
+    component    TEXT PRIMARY KEY,    -- scan|classify|dispatch|launch|supervisor
+    last_run_at  TEXT NOT NULL,
+    runs         INTEGER NOT NULL DEFAULT 0
+);
+
+-- rate_samples: periodic GitHub rate-limit readings (the /rate_limit endpoint is
+-- free) so a leaked-poll drain shows as a falling line vs. a flat healthy one.
+CREATE TABLE IF NOT EXISTS rate_samples (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL DEFAULT (datetime('now')),
+    remaining   INTEGER,
+    limit_total INTEGER,
+    reset_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rate_ts ON rate_samples(ts);
