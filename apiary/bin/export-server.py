@@ -167,10 +167,15 @@ def cost(con) -> dict:
         FROM cost c JOIN issues i ON i.id = c.issue_id
         GROUP BY i.number, c.phase
     """)
+    # Time-ordered rows so a consumer can build a cumulative cost/tokens line.
+    recent = _rows(con, """
+        SELECT created_at AS ts, phase, total_tokens AS tokens, cost_estimate AS usd
+        FROM cost ORDER BY id ASC
+    """)
     return {"generated_at": _now(),
             "classify": {"calls": summary["calls"], "tokens": summary["tokens"],
                          "usd": summary["usd"]},
-            "by_phase": by_phase, "by_issue": by_issue}
+            "by_phase": by_phase, "by_issue": by_issue, "series": recent}
 
 
 ROUTES = {
