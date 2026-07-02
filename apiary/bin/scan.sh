@@ -71,6 +71,7 @@ fetch_issues() {
 
 main() {
   single_instance scan
+  record_cycle scan
   log "scan cycle start for $REPO"
 
   local open_json closed_json

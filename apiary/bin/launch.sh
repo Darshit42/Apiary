@@ -38,6 +38,7 @@ launch_one() {  # agent_id number
 
 main() {
   single_instance launch
+  record_cycle launch
   local rows agent id number
   rows="$(db "SELECT a.agent_id, a.current_issue
               FROM agents a

@@ -181,6 +181,7 @@ deliver_workorder() {  # session wof
 # classifies the agent DEAD -> kick + reclaim.
 fail_to_supervisor() {  # reason
   log "agent $agent_id FAILED TO START (#$number): $1 — signalling supervisor to reclaim"
+  emit_event fail_to_start "$agent_id" "$number" "$1"
   tmux kill-session -t "apiary-agent-$number" 2>/dev/null || true
   db "UPDATE agents SET last_heartbeat=datetime('now','-$((APIARY_HEARTBEAT_DEAD + 60)) seconds')
       WHERE agent_id=$(sql_str "$agent_id");"
@@ -230,6 +231,7 @@ main() {
     return
   fi
   if spawn_session; then
+    emit_event agent_spawned "$agent_id" "$number" "branch $branch"
     log "agent $agent_id launched for issue #$number (branch $branch)"
   else
     log "agent $agent_id spawn failed for issue #$number; left for supervisor reclaim"

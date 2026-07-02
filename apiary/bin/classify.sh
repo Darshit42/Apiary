@@ -331,6 +331,7 @@ RUN_TOKENS=0
 
 main() {
   single_instance classify
+  record_cycle classify
   log "classify (gates only) start"
   local ids
   ids="$(db <<'SQL'

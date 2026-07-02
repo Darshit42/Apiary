@@ -90,6 +90,7 @@ SQL
 
 main() {
   single_instance dispatch
+  record_cycle dispatch
   ensure_agents
 
   local held free
@@ -142,6 +143,7 @@ SQL
       if [[ -n "$blocker" ]]; then
         db "UPDATE issues SET overlap_skips=overlap_skips+1,
             blocked_reason=$(sql_str "overlaps $blocker in-flight") WHERE id=$id;"
+        emit_event deferred "" "$number" "overlaps $blocker"
         log "issue #$number DEFERRED: overlaps $blocker (skip $((skips+1))/$APIARY_MAX_OVERLAP_SKIPS)"
         continue
       fi
@@ -158,6 +160,7 @@ SQL
       # Claimed: clear the deferral state (fresh start; counter only accrues while
       # consecutively blocked).
       db "UPDATE issues SET overlap_skips=0, blocked_reason=NULL WHERE id=$id;"
+      emit_event claimed "$agent" "$number" "branch $branch"
       log "issue #$number CLAIMED by $agent (branch $branch, area=$cand_area, lease TTL ${APIARY_LEASE_TTL}s)"
     else
       log "issue #$number claim lost to a race or failed; skipping"

@@ -35,4 +35,6 @@ UPDATE agents SET state='idle', current_issue=NULL, tokens_since_last_pr=0
 COMMIT;
 SQL
 
+emit_event pr_opened "$agent_id" \
+  "$(db "SELECT number FROM issues WHERE id=$issue_id;")" "$pr_url"
 log "issue id=$issue_id completed by $agent_id -> pr_opened ($pr_url); lease released"

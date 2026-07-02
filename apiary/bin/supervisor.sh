@@ -49,6 +49,7 @@ nudge_agent() {  # number
 
 quarantine_issue() {  # issue_id number reason
   db "UPDATE issues SET quarantined=1, quarantine_reason=$(sql_str "$3") WHERE id=$1;"
+  emit_event quarantined "" "$2" "$3"
   notify "Apiary: issue #$2 QUARANTINED (needs human): $3"
   log "issue #$2 QUARANTINED: $3"
 }
@@ -69,6 +70,7 @@ permission_block_excerpt() {  # number
 # Quarantine an agent blocked on an unlisted command (requirement: never hang).
 block_quarantine() {  # agent_id issue_id number excerpt
   local agent="$1" id="$2" number="$3" excerpt="$4"
+  emit_event blocked_permission "$agent" "$number" "unlisted command (see log)"
   log "agent $agent #$number BLOCKED on permission prompt (unlisted command). Pane excerpt:"
   printf '%s\n' "$excerpt" | sed 's/^/    blocked| /' >&2
   kill_session "$number"
@@ -92,6 +94,7 @@ SQL
 kick_and_reclaim() {  # agent_id issue_id number branch hit_cap
   local agent="$1" id="$2" number="$3" branch="$4" hit_cap="${5:-0}"
   kill_session "$number"
+  emit_event kicked "$agent" "$number"
 
   # Died-after-PR case: if a PR already exists upstream, do NOT reclaim or
   # quarantine — recover the bookkeeping and stop. This is the authoritative
@@ -107,6 +110,7 @@ UPDATE leases SET status='released' WHERE issue_id=$id AND agent_id=$(sql_str "$
 UPDATE agents SET state='idle', current_issue=NULL WHERE agent_id=$(sql_str "$agent");
 COMMIT;
 SQL
+    emit_event pr_opened "$agent" "$number" "$pr_url (recovered after crash)"
     log "agent $agent had already opened PR for #$number ($pr_url); recorded pr_opened, no re-dispatch"
     return
   fi
@@ -134,6 +138,7 @@ SQL
   elif (( attempts >= APIARY_MAX_ATTEMPTS )); then
     quarantine_issue "$id" "$number" "reached max attempts ($attempts >= $APIARY_MAX_ATTEMPTS)"
   else
+    emit_event reclaimed "$agent" "$number" "attempt $attempts"
     log "issue #$number reclaimed (attempt $attempts); lease expired, claimable again (branch $branch reused on reclaim)"
   fi
 }
@@ -150,6 +155,7 @@ supervise_agent() {  # agent_id
 
   # 1) TOKEN CAP AS KILL — highest priority backstop to the progress detector.
   if (( tokens > APIARY_TOKEN_CAP_PER_ISSUE )); then
+    emit_event token_cap_kill "$agent" "$number" "tokens=$tokens > cap=$APIARY_TOKEN_CAP_PER_ISSUE"
     log "agent $agent issue #$number exceeded token cap ($tokens > $APIARY_TOKEN_CAP_PER_ISSUE) — killing"
     kick_and_reclaim "$agent" "$id" "$number" "$branch" 1
     return
@@ -193,6 +199,7 @@ supervise_agent() {  # agent_id
       if [[ "$lease_expired" == "1" ]]; then
         db "UPDATE leases SET expires_at=datetime('now','+$APIARY_LEASE_TTL seconds')
             WHERE issue_id=$id AND agent_id=$(sql_str "$agent") AND status='held';"
+        emit_event lease_extended "$agent" "$number"
         log "agent $agent healthy but lease TTL elapsed -> extended (not reclaimed)"
       fi
       ;;
@@ -204,6 +211,7 @@ supervise_agent() {  # agent_id
         # the nudged agent one more window.
         db "UPDATE agents SET state='stuck', nudges=nudges+1, last_progress_at=datetime('now')
             WHERE agent_id=$(sql_str "$agent");"
+        emit_event nudged "$agent" "$number" "rung 1"
         log "agent $agent #$number stuck -> NUDGED (rung 1, nudges now $((nudges+1)))"
       else
         log "agent $agent #$number still stuck after nudge -> KICK"
@@ -248,7 +256,7 @@ reap_orphan_sessions() {
     held="$(db "SELECT 1 FROM leases l JOIN issues i ON i.id=l.issue_id
                 WHERE i.number=$num AND l.status='held' LIMIT 1;")"
     if [[ -z "$held" ]]; then
-      tmux kill-session -t "$s" 2>/dev/null && log "reaped orphan session $s (no held lease)"
+      tmux kill-session -t "$s" 2>/dev/null && { emit_event session_reaped "" "$num" "$s"; log "reaped orphan session $s (no held lease)"; }
     fi
   done < <(tmux ls -F '#{session_name}' 2>/dev/null || true)
 }
@@ -291,15 +299,34 @@ reap_leaked_polls() {
       p="$ppid"; guard=$((guard + 1))
     done
     [[ "$spared" == "1" ]] && continue
-    kill "$pid" 2>/dev/null && log "reaped leaked poll shell pid=$pid ($args)"
+    kill "$pid" 2>/dev/null && { emit_event poll_reaped "" "" "pid=$pid"; log "reaped leaked poll shell pid=$pid ($args)"; }
   done < <(ps -eo pid=,args= 2>/dev/null \
              | grep -E 'gh run (view|watch)|gh pr checks|--watch|until +gh|while +gh' \
              | grep -v grep || true)
 }
 
+# Sample the GitHub core rate limit (the /rate_limit endpoint is FREE — it does
+# not consume quota) so a leaked-poll drain shows as a falling line over the run.
+sample_rate_limit() {
+  command -v gh >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local j rem lim reset
+  j="$(gh api rate_limit 2>/dev/null)" || return 0
+  rem="$(jq -r '.resources.core.remaining // empty' <<<"$j" 2>/dev/null)"
+  lim="$(jq -r '.resources.core.limit // empty' <<<"$j" 2>/dev/null)"
+  reset="$(jq -r '.resources.core.reset // empty' <<<"$j" 2>/dev/null)"
+  [[ "$rem" =~ ^[0-9]+$ ]] || return 0
+  db "INSERT INTO rate_samples(remaining, limit_total, reset_at) VALUES(
+        $rem, $( [[ "$lim" =~ ^[0-9]+$ ]] && echo "$lim" || echo NULL ),
+        $( [[ "$reset" =~ ^[0-9]+$ ]] && echo "datetime($reset,'unixepoch')" || echo NULL ));" \
+      2>/dev/null || true
+}
+
 main() {
   if [[ "${1:-}" == "--reclaim-all" ]]; then reclaim_all; return; fi
   single_instance supervisor
+  record_cycle supervisor
+  sample_rate_limit
   log "supervisor cycle start"
   local agents a
   agents="$(db "SELECT agent_id FROM agents WHERE state IN ('working','stuck') AND current_issue IS NOT NULL;")"
