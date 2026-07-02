@@ -34,7 +34,9 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Bump when the JSON contract changes in a breaking way; the backend pins this.
-CONTRACT_VERSION = "1"
+# v2 adds the health/lifecycle timeline (/v1/events), cycle freshness (health.cycles),
+# and rate-limit samples (/v1/rate) — all additive.
+CONTRACT_VERSION = "2"
 
 
 def _db_path() -> str:
@@ -72,8 +74,28 @@ def _rows(con: sqlite3.Connection, sql: str, params=()) -> list[dict]:
 
 def health(con) -> dict:
     ok = con.execute("SELECT 1").fetchone() is not None
+    # Cycle freshness: last run time per periodic component ("are timers firing?").
+    cycles = {r["component"]: r["last_run_at"]
+              for r in _rows(con, "SELECT component, last_run_at FROM job_runs")}
     return {"status": "ok" if ok else "degraded", "db": ok,
-            "contract_version": CONTRACT_VERSION, "generated_at": _now()}
+            "contract_version": CONTRACT_VERSION, "cycles": cycles,
+            "generated_at": _now()}
+
+
+def events(con) -> dict:
+    rows = _rows(con, """
+        SELECT ts, kind, agent_id, issue_number, detail
+        FROM events ORDER BY id DESC LIMIT 1000
+    """)
+    return {"generated_at": _now(), "events": rows}
+
+
+def rate(con) -> dict:
+    rows = _rows(con, """
+        SELECT ts, remaining, limit_total AS "limit", reset_at
+        FROM rate_samples ORDER BY id DESC LIMIT 1000
+    """)
+    return {"generated_at": _now(), "samples": rows}
 
 
 def fleet(con) -> dict:
@@ -158,6 +180,8 @@ ROUTES = {
     "/v1/decisions": decisions,
     "/v1/attempts": attempts,
     "/v1/cost": cost,
+    "/v1/events": events,
+    "/v1/rate": rate,
 }
 
 

@@ -24,7 +24,9 @@ All `GET`, all read-only. Collections wrap rows with a `generated_at` timestamp.
 
 | Path             | Returns |
 |------------------|---------|
-| `/v1/health`     | `{status, db, contract_version, generated_at}` |
+| `/v1/health`     | `{status, db, contract_version, cycles:{scan,classify,dispatch,launch,supervisor -> last_run_at}, generated_at}` |
+| `/v1/events`     | `{generated_at, events:[{ts, kind, agent_id, issue_number, detail}]}` — health/lifecycle timeline (newest first) |
+| `/v1/rate`       | `{generated_at, samples:[{ts, remaining, limit, reset_at}]}` — GitHub rate-limit over time |
 | `/v1/fleet`      | `{generated_at, agents:[{agent_id, state, current_issue, last_heartbeat, tokens_since_last_pr, nudges}]}` |
 | `/v1/queue`      | `{generated_at, issues:[{number, title, state, url, quarantined, quarantine_reason, route, decision_status, low_confidence_review, category, confidence}]}` |
 | `/v1/decisions`  | `{generated_at, decisions:[{issue_number, gates_passed, tripped_gates[], category, confidence, confidence_inputs{}, route, status, reasons[], low_confidence_review, classifier_version, prompt_version, superseded, decided_at}]}` |
