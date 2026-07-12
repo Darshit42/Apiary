@@ -78,7 +78,7 @@ git -c user.email="${GIT_AUTHOR_EMAIL:-apiary@example.com}" \
       log "nothing to commit (already seeded?)"; }
 git push -u origin "$base"
 
-# --- open the two issues ----------------------------------------------------
+# --- open the two issues ---------------------------
 url1="$(gh issue create --repo "$APIARY_REPO" \
   --title "Export button does nothing on empty state" \
   --body $'In `export.py`, `export_rows` returns `None` for an empty list, so the Export button produces no file on the empty state.\n\nExpected: it should return an empty CSV containing just the header row (`name,value\\n`).\n\n`make test` covers this (currently failing on the empty case).')"
